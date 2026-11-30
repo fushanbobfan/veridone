@@ -1619,6 +1619,11 @@ textarea.text-field.compact-code-field {
   width: min(720px, calc(100vw - 32px));
 }
 
+/* A message can carry a name or a path with no break opportunity. */
+.explorer-dialog .dialog-message {
+  overflow-wrap: anywhere;
+}
+
 /* Focus lands on a heading when what held it has left; it reads as the place the page is at, without a ring. */
 h1[tabindex='-1']:focus {
   outline: none;
@@ -1682,11 +1687,19 @@ h1[tabindex='-1']:focus {
   background: color-mix(in srgb, var(--surface-raised) 64%, transparent);
 }
 
+/* A card's first line: the name and its note share it when both fit whole, and the note goes under the name when they
+   do not. Either breaks a word only where the word is wider than the whole line. */
 .explorer-list article > div:first-child {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
+  gap: 4px 16px;
+}
+
+.explorer-list article > div:first-child > strong,
+.explorer-list article > div:first-child > span {
+  overflow-wrap: anywhere;
 }
 
 .explorer-list article strong {
@@ -1721,7 +1734,9 @@ h1[tabindex='-1']:focus {
   grid-column: 1 / -1;
 }
 
-.explorer-list dd.tool-path {
+/* Paths, and a field as wide as its card, such as a reason, break anywhere a word does not fit. */
+.explorer-list dd.tool-path,
+.explorer-list .wide dd {
   overflow-wrap: anywhere;
 }
 
@@ -1737,6 +1752,7 @@ h1[tabindex='-1']:focus {
 
 .explorer-list article > p {
   margin: 10px 0 0;
+  overflow-wrap: anywhere;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.5;
@@ -1786,25 +1802,41 @@ h1[tabindex='-1']:focus {
   font-size: 12px;
 }
 
+.explorer-list .removal-repositories label > span {
+  overflow-wrap: anywhere;
+}
+
 .explorer-list .removal-repositories small {
   color: var(--ink-muted);
   font-size: 11px;
 }
 
+/* A criteria list's one column stays as wide as the list, which a criterion's longest word, kept whole, would otherwise
+   widen. */
 .explorer-list ul {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   margin: 14px 0 0;
   padding: 0;
   list-style: none;
 }
 
+/* A criterion keeps "Required" or "Optional" beside it, and the tag goes under it only when the criterion's longest
+   word and the tag do not fit side by side. */
 .explorer-list li {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 2px 12px;
   color: var(--ink-muted);
   font-size: 10px;
+}
+
+.explorer-list li > span {
+  flex: 1 1 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 
 .export-links {
