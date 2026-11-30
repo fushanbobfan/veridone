@@ -299,6 +299,17 @@ a:focus-visible {
   color: var(--warning);
 }
 
+/* The repository and the source above a review's title wrap, and either breaks a word only where it is wider than the
+   line: a folder name or an agent's label can be one long word. */
+.detail-kicker {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.detail-kicker > span {
+  overflow-wrap: anywhere;
+}
+
 .inbox-header h1 {
   margin: 13px 0 5px;
   font-size: clamp(28px, 3vw, 36px);
@@ -338,6 +349,7 @@ a:focus-visible {
 .detail-header > p {
   max-width: 510px;
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.55;
@@ -496,6 +508,18 @@ a:focus-visible {
   align-items: center;
 }
 
+/* An inbox row's repository and branch, and its source, wrap the same way. */
+.row-footer,
+.repo-line {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.row-footer > span,
+.repo-line > span {
+  overflow-wrap: anywhere;
+}
+
 .row-topline {
   justify-content: space-between;
   color: var(--ink-faint);
@@ -512,7 +536,7 @@ a:focus-visible {
 }
 
 .repo-line {
-  gap: 5px;
+  column-gap: 5px;
   margin-top: 5px;
   color: var(--ink-faint);
   font:
@@ -523,6 +547,7 @@ a:focus-visible {
 .review-row p {
   min-height: 32px;
   margin: 11px 0 12px;
+  overflow-wrap: anywhere;
   color: var(--ink-muted);
   font-size: 11px;
   line-height: 1.45;
@@ -906,6 +931,7 @@ a:focus-visible {
 }
 
 .criterion-copy strong {
+  overflow-wrap: anywhere;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.35;
@@ -1227,6 +1253,7 @@ a:focus-visible {
 
 .source-dialog h2 {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 26px;
   font-weight: 650;
   letter-spacing: -0.05em;
@@ -1235,6 +1262,7 @@ a:focus-visible {
 .dialog-intro {
   max-width: 450px;
   margin: 10px 0 22px;
+  overflow-wrap: anywhere;
   color: var(--ink-muted);
   font-size: 11px;
   line-height: 1.55;
@@ -1457,16 +1485,24 @@ a:focus-visible {
   list-style: none;
 }
 
+/* A source stays beside its title when the title keeps 6em there, or its whole width when shorter, and goes under the
+   title otherwise, so the status at its end always shows. */
 .receipt-preview li {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 2px 12px;
   color: var(--ink-muted);
   font-size: 9px;
 }
 
+/* The title fills the room its source leaves. When the title is longer than 6em, the 6em width is its automatic
+   minimum, which keeps a long source off its line; overflow: clip keeps that minimum (a scroll container's is 0). The
+   width is also all a title adds to the list's narrowest width, so a long title no longer widens the preview. */
 .receipt-preview li span {
-  overflow: hidden;
+  flex: 1 1 0;
+  width: 6em;
+  overflow: clip;
   color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1475,6 +1511,11 @@ a:focus-visible {
 .receipt-preview small {
   flex: 0 0 auto;
   color: var(--ink-faint);
+}
+
+.receipt-preview li small {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .receipt-preview > small {
@@ -1526,9 +1567,11 @@ textarea.text-field.compact-code-field {
   color: var(--accent);
 }
 
+/* A message can carry a name, a label or a path with no break opportunity. */
 .dialog-message {
   min-height: 32px;
   padding-top: 9px;
+  overflow-wrap: anywhere;
   font-size: 9px;
 }
 
@@ -1617,11 +1660,6 @@ textarea.text-field.compact-code-field {
 
 .explorer-dialog {
   width: min(720px, calc(100vw - 32px));
-}
-
-/* A message can carry a name or a path with no break opportunity. */
-.explorer-dialog .dialog-message {
-  overflow-wrap: anywhere;
 }
 
 /* Focus lands on a heading when what held it has left; it reads as the place the page is at, without a ring. */
@@ -1889,6 +1927,11 @@ h1[tabindex='-1']:focus {
   background: var(--surface-raised);
   box-shadow: var(--shadow);
   font-size: 10px;
+}
+
+/* A refusal can name a check or a tool's path with no break opportunity; Dismiss keeps its place beside it. */
+.action-toast > span {
+  overflow-wrap: anywhere;
 }
 
 .action-toast button {
