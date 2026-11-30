@@ -11,7 +11,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ### Changed
 
-- A repository capture starts fewer processes, so the bootstrap that every page load of the local app and its 15-second refresh run is faster with many repositories. On Windows most Git commands now start as one process: VeriDone starts the `git.exe` in Git's own program directory, without a console. Each command used to take three processes: Git for Windows' `cmd\git.exe` launcher, a console host, and `git.exe`. A capture of a repository with no changes runs three fewer Git commands: seven in place of ten when it has a commit and no submodules. With 20 small repositories on a quiet Windows machine, the bootstrap's median went from 17.2 s to 7.9 s when the repositories have no changes, and from 18.8 s to 11.1 s when each has changes. Snapshots stay the same, so evidence bound before the upgrade stays bound.
+- A repository capture starts fewer processes, so the bootstrap that every page load of the local app and its 15-second refresh run is faster with many repositories. On Windows most Git commands now start as one process: VeriDone starts the `git.exe` in Git's own program directory, without a console. Each command used to take three processes: Git for Windows' `cmd\git.exe` launcher, a console host, and `git.exe`. A capture of a repository with no changes runs three fewer Git commands: seven in place of ten when it has a commit and no submodules. With 20 small repositories on a Windows machine, the bootstrap's median went from 1.9 s to 1.0 s when the repositories have no changes, and from 1.9 s to 1.4 s when each has changes. Snapshots stay the same, so evidence bound before the upgrade stays bound.
 
 ### Fixed
 
