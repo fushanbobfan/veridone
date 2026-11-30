@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ## [Unreleased]
 
+### Fixed
+
+- The workspace explorer's repository and check cards fit windows 320 px wide and wider when the browser draws no text below a minimum font size of up to 24 px, a setting in Firefox's and Chrome's font settings (Chrome's goes up to 24 px). A card's fields stayed in three columns, each at least as wide as its longest word, so every card in those tabs grew wider than the explorer and the list scrolled sideways: at a 16 px minimum by up to 128 px in windows 320 to 440 px wide, and at 24 px by up to 287 px in windows up to 600 px wide. A field that does not fit beside the others now goes to the next line, and at the page's own font sizes the fields sit where they did.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added
