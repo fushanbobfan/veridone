@@ -111,7 +111,7 @@ describe('review desk', () => {
     }
   });
 
-  it('traps dialog focus and returns it to the trigger', async () => {
+  it('moves focus into a dialog and back to its trigger on Escape', async () => {
     const user = userEvent.setup();
     function DialogHarness() {
       const [open, setOpen] = useState(false);
