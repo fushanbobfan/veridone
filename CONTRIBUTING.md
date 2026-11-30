@@ -5,7 +5,7 @@ VeriDone welcomes focused issues and pull requests that strengthen evidence qual
 ## Development
 
 1. Fork and clone the repository.
-2. Use Node.js 22 and pnpm 11.9.0.
+2. Use pnpm 11.9.0 and Node.js 22.22.2 or a later 22.x, 24.15 or a later 24.x, or 26 or later, which the unit tests need.
 3. Run `pnpm install --frozen-lockfile`.
 4. Create a branch and keep changes scoped.
 5. Run `pnpm quality` and, for user-flow changes, `pnpm test:e2e`.

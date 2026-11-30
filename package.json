@@ -1,6 +1,6 @@
 {
   "name": "veridone-workspace",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Local-first acceptance desk for AI-assisted software work",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "type": "module",
   "packageManager": "pnpm@11.9.0",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "concurrently -n server,web -c blue,green \"pnpm --filter @veridone/server dev\" \"pnpm --filter @veridone/web dev\"",

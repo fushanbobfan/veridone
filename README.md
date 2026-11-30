@@ -45,7 +45,7 @@ The product keeps three ideas separate:
 
 ## Quick start
 
-Prerequisites: Git 2.32+, Node.js 22+, and pnpm 11.9.0.
+Prerequisites: Git 2.32+, pnpm 11.9.0, and Node.js 22.18 or a later 22.x, 24.11 or a later 24.x, or 26 or later.
 
 ```bash
 git clone https://github.com/fushanbobfan/veridone.git
