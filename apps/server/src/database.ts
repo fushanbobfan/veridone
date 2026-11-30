@@ -317,7 +317,7 @@ export class VerdictConflictError extends Error {
   override readonly name = 'VerdictConflictError';
 
   constructor(
-    readonly reason: 'repository-changed' | 'verdict-changed' | 'claim-changed',
+    readonly reason: 'repository-changed' | 'verdict-changed' | 'claim-changed' | 'sent-changed',
     message: string,
     readonly current: VerdictExpectation,
   ) {
@@ -1304,6 +1304,53 @@ export class VeriDoneDatabase {
     };
   }
 
+  /** The state a verdict on this work item is compared with: its repository's fingerprint, latest verdict and claim. */
+  private currentExpectation(workItem: WorkItemRecord): {
+    current: VerdictExpectation;
+    head: VerdictRecord | null;
+  } {
+    const repository = workItem.repositoryId ? this.getRepository(workItem.repositoryId) : null;
+    const head = this.latestVerdict(workItem.id);
+    return {
+      current: {
+        fingerprint: repository?.snapshot.fingerprint ?? null,
+        verdictId: head?.id ?? null,
+        claimHash: workItem.claimHash,
+      },
+      head,
+    };
+  }
+
+  /**
+   * The verdict a page sent before under this id, whose first answer may never have reached it; null when no verdict has
+   * the id. The same id with another work item, decision, note or override reason is another verdict, refused with a
+   * VerdictConflictError. A verdict recorded with no override reason kept none because every gate passed then, so any
+   * reason sent again with it changes nothing.
+   */
+  verdictSentBefore(
+    id: string,
+    sent: Pick<VerdictRecord, 'workItemId' | 'decision' | 'note' | 'overrideReason'>,
+  ): VerdictRecord | null {
+    const recorded = this.getVerdict(id);
+    if (!recorded) return null;
+    if (
+      recorded.workItemId === sent.workItemId &&
+      recorded.decision === sent.decision &&
+      recorded.note === sent.note &&
+      (recorded.overrideReason === null || recorded.overrideReason === sent.overrideReason)
+    ) {
+      return recorded;
+    }
+    const workItem = this.getWorkItem(sent.workItemId);
+    throw new VerdictConflictError(
+      'sent-changed',
+      'This verdict was recorded when it was first sent, with the decision, note, and override reason it had then. Close this dialog to see it.',
+      workItem
+        ? this.currentExpectation(workItem).current
+        : { fingerprint: null, verdictId: null, claimHash: '' },
+    );
+  }
+
   /** Throws a VerdictConflictError unless the work item still looks as the reviewer saw it. */
   assertVerdictExpectation(
     workItemId: string,
@@ -1312,13 +1359,7 @@ export class VeriDoneDatabase {
     const workItem = this.getWorkItem(workItemId);
     if (!workItem) throw new Error('The work item does not exist.');
     assertWorkItemInWorkspace(workItem);
-    const repository = workItem.repositoryId ? this.getRepository(workItem.repositoryId) : null;
-    const head = this.latestVerdict(workItemId);
-    const current: VerdictExpectation = {
-      fingerprint: repository?.snapshot.fingerprint ?? null,
-      verdictId: head?.id ?? null,
-      claimHash: workItem.claimHash,
-    };
+    const { current, head } = this.currentExpectation(workItem);
     if (current.fingerprint !== expected.fingerprint) {
       throw new VerdictConflictError(
         'repository-changed',
@@ -1345,19 +1386,29 @@ export class VeriDoneDatabase {
 
   /**
    * Records a verdict as a compare-and-swap: it is appended only if the repository fingerprint,
-   * the latest verdict, and the claim still match what the reviewer saw.
+   * the latest verdict, and the claim still match what the reviewer saw. `sent` is the verdict as its request sent it,
+   * with the override reason a passing gate set drops from the record, for the look for an id already recorded.
    */
   recordVerdict(
-    input: Omit<VerdictRecord, 'id' | 'decidedAt' | 'sequence' | 'previousVerdictId' | 'claimHash'>,
+    input: Omit<
+      VerdictRecord,
+      'id' | 'decidedAt' | 'sequence' | 'previousVerdictId' | 'claimHash'
+    > & { id?: string },
     expected: VerdictExpectation,
+    sent: Pick<VerdictRecord, 'workItemId' | 'decision' | 'note' | 'overrideReason'> = input,
   ): VerdictRecord {
     // IMMEDIATE takes the write lock before reading, so no other writer can interleave.
     return this.connection
       .transaction(() => {
+        // Two servers on one database file can both pass the route's look for this id before either writes. The second
+        // is refused by its comparison with the state its reviewer saw if the first wrote before it, and otherwise finds
+        // the first's record here, under the write lock, compared with what its request sent.
+        const recorded = input.id ? this.verdictSentBefore(input.id, sent) : null;
+        if (recorded) return recorded;
         const { workItem, head } = this.assertVerdictExpectation(input.workItemId, expected);
         const record: VerdictRecord = {
           ...input,
-          id: randomUUID(),
+          id: input.id ?? randomUUID(),
           decidedAt: new Date().toISOString(),
           sequence: (head?.sequence ?? 0) + 1,
           previousVerdictId: head?.id ?? null,

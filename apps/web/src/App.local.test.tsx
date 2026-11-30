@@ -152,7 +152,8 @@ function workspace(
     contracts: [],
     checks,
     evidence: [],
-    verdicts,
+    // Newest first, as the service lists them.
+    verdicts: [...verdicts].reverse(),
     signingKey: { keyId: 'e'.repeat(64) },
     readiness: Object.fromEntries(
       ids.filter((id) => !removed.has(id)).map((id) => [id, readiness]),
@@ -197,10 +198,17 @@ function fakeService(
     }
   };
 
-  const record = (workItemId: ItemId, decision: VerdictDto['decision'], note: string) => {
+  let loseNextVerdictAnswer = false;
+  let dropNextVerdict = false;
+  const record = (
+    workItemId: ItemId,
+    decision: VerdictDto['decision'],
+    note: string,
+    id = `verdict-${verdicts.length + 1}`,
+  ) => {
     const chain = verdicts.filter((verdict) => verdict.workItemId === workItemId);
     const verdict: VerdictDto = {
-      id: `verdict-${verdicts.length + 1}`,
+      id,
       workItemId,
       decision,
       note,
@@ -230,12 +238,45 @@ function fakeService(
         removed.add(workItemId);
         return json({ workItem: { id: workItemId } });
       }
-      const { decision, note } = JSON.parse(String(init.body)) as Pick<
+      if (dropNextVerdict) {
+        dropNextVerdict = false;
+        // What Vite's proxy answers while the service is down: the verdict never reaches it.
+        return new Response('', { status: 502 });
+      }
+      const { id, decision, note } = JSON.parse(String(init.body)) as Pick<
         VerdictDto,
-        'decision' | 'note'
+        'id' | 'decision' | 'note'
       >;
-      const verdict = record(workItemId, decision, note);
+      // A removed work item refuses every verdict, before the look for its id, as the service does.
+      if (removed.has(workItemId)) {
+        return json(
+          {
+            error: 'record_removed',
+            message: `The work item "${items[workItemId].title}" was removed. Put it back under Removed first.`,
+          },
+          409,
+        );
+      }
+      // The same id sent again is the verdict already recorded, as the service answers it, and another verdict
+      // when its work item, decision or note changed.
+      const before = verdicts.find((verdict) => verdict.id === id);
+      if (before) {
+        return before.workItemId === workItemId &&
+          before.decision === decision &&
+          before.note === note
+          ? json({ verdict: before, readiness }, 200)
+          : json(
+              { error: 'verdict_conflict', reason: 'sent-changed', message: 'Sent changed.' },
+              409,
+            );
+      }
+      const verdict = record(workItemId, decision, note, id);
       await waitIfHeld('verdict');
+      if (loseNextVerdictAnswer) {
+        loseNextVerdictAnswer = false;
+        // What Vite's proxy answers when the service stops before its answer goes out.
+        return new Response('', { status: 502 });
+      }
       return json({ verdict, readiness }, 201);
     }
     return json({ error: 'not_found' }, 404);
@@ -254,6 +295,16 @@ function fakeService(
     holdNextBootstrap: () => hold('bootstrap'),
     /** Records the next verdict, then holds the answer to it in the same way. */
     holdNextVerdictAnswer: () => hold('verdict'),
+    /** Records the next verdict, and its answer never reaches the page. */
+    loseNextVerdictAnswer: () => {
+      loseNextVerdictAnswer = true;
+    },
+    /** The next verdict never reaches the service, and nothing is recorded. */
+    dropNextVerdict: () => {
+      dropNextVerdict = true;
+    },
+    /** The verdicts recorded so far. */
+    recorded: () => verdicts,
   };
 }
 
@@ -348,6 +399,220 @@ async function goToItemD(user: ReturnType<typeof userEvent.setup>) {
   await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
   expect(document.activeElement?.id).toBe('review-detail');
 }
+
+describe('a verdict whose answer never reached the page', () => {
+  it('says it is recorded once the next refresh shows it', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(await within(dialog).findByText(/The verdict is recorded/u)).toBeTruthy();
+    expect(within(dialog).queryByText(/Another verdict/u)).toBeNull();
+    expect(service.recorded()).toHaveLength(1);
+  });
+
+  it('records it once when it is sent again before the page knows', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(service.recorded()).toHaveLength(1);
+    expect(await screen.findByText('accepted')).toBeTruthy();
+  });
+
+  it('refuses an edited verdict sent again under its id, and says the first one is recorded', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    const note = within(dialog).getByLabelText('Decision note');
+    await user.type(note, 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+
+    // The reviewer edits the note before sending again; the service holds the first one under that id.
+    await user.type(note, ' And the tests.');
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+
+    expect(await within(dialog).findByText('Sent changed.')).toBeTruthy();
+    expect(service.recorded().map((verdict) => verdict.note)).toEqual(['Reviewed the change.']);
+
+    // The next refresh shows the verdict on record, which holds the note as it was first sent.
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(
+      await within(dialog).findByText(/recorded as it was sent, before your later edits/u),
+    ).toBeTruthy();
+  });
+
+  it('gives each opening of the dialog an id of its own', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Request changes' }));
+    const first = screen.getByRole('dialog', { name: 'Request changes' });
+    await user.type(within(first).getByLabelText('Decision note'), 'Tighten the tests.');
+    await user.click(within(first).getByRole('button', { name: 'Record request' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Reject' }));
+    const second = screen.getByRole('dialog', { name: 'Reject this work' });
+    await user.type(within(second).getByLabelText('Decision note'), 'Not this way.');
+    await user.click(within(second).getByRole('button', { name: 'Record rejection' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Both ids come from the page; the stand-in service numbers a verdict sent without one.
+    const recorded = service.recorded();
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+    expect(recorded.map((verdict) => verdict.decision)).toEqual(['changes-requested', 'rejected']);
+    expect(recorded[0]?.id).toMatch(uuid);
+    expect(recorded[1]?.id).toMatch(uuid);
+    expect(recorded[1]?.id).not.toBe(recorded[0]?.id);
+  });
+
+  it('still says it is recorded after a verdict from another window follows it', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+    service.recordElsewhere('rejected');
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(
+      await within(dialog).findByText(
+        'The verdict is recorded. Close this dialog to see it in the review.',
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText('The local service did not answer.')).toBeNull();
+  });
+
+  it('says where a recorded verdict went when its work item is removed meanwhile', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+    service.removeElsewhere('work-c');
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(
+      await within(dialog).findByText(
+        'The verdict is recorded. This work item was removed after this dialog opened; you can find it under Removed.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('reads a verdict sent again after its work item was removed as recorded at the next refresh', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.loseNextVerdictAnswer();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+    // Another window removes the work item before the page's refresh, and the verdict is sent again.
+    service.removeElsewhere('work-c');
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(
+      await within(dialog).findByText(
+        'The work item "Revision item C" was removed. Put it back under Removed first.',
+      ),
+    ).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(
+      await within(dialog).findByText(
+        'The verdict is recorded. This work item was removed after this dialog opened; you can find it under Removed.',
+      ),
+    ).toBeTruthy();
+    expect(service.recorded()).toHaveLength(1);
+  });
+
+  it('says what changed when a verdict that never reached the service meets one from another window', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.dropNextVerdict();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+    service.recordElsewhere('rejected');
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(
+      await within(dialog).findByText(
+        'Another verdict was recorded after this dialog opened. Close this dialog and review the current state before deciding.',
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText('The local service did not answer.')).toBeNull();
+    expect(service.recorded().map((verdict) => verdict.note)).toEqual([
+      'Recorded from another window.',
+    ]);
+  });
+});
 
 describe('a dialog closed before its answer lands', () => {
   // A review leaves through an exit animation before the next one enters; these tests switch reviews with animations
