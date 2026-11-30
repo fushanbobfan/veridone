@@ -72,6 +72,9 @@ export function VerdictDialog({
     onRecord !== null &&
     (onRecord.note !== note ||
       (onRecord.overrideReason !== null && onRecord.overrideReason !== overrideReason));
+  // A change the page reports outranks the error of a send that recorded nothing, which is about a state the page has
+  // moved past. Once the verdict is recorded, the error says so and keeps its place.
+  const showChange = Boolean(changedSinceOpened) && !saving && !recorded;
 
   // Closing the dialog leaves the verdict to the service and the page to its refresh; a dialog opened since is left
   // as it is.
@@ -214,16 +217,12 @@ export function VerdictDialog({
                   ? 'This work item was removed after this dialog opened; you can find it under Removed.'
                   : 'Close this dialog to see it in the review.'}
               </span>
-            ) : error ? (
-              <span className="error-message">{error}</span>
+            ) : showChange ? (
+              <span className="error-message">
+                {changedSinceOpened} Close this dialog and review the current state before deciding.
+              </span>
             ) : (
-              changedSinceOpened &&
-              !saving && (
-                <span className="error-message">
-                  {changedSinceOpened} Close this dialog and review the current state before
-                  deciding.
-                </span>
-              )
+              error && <span className="error-message">{error}</span>
             )}
           </div>
           <footer>
