@@ -296,6 +296,7 @@ const explorerWorkspace: BootstrapDto = {
       criteria: [
         { id: 'long', title: unbroken('CriterionTitleWithoutSpaces', 300), required: true },
         { id: 'word', title: oneWord, required: false },
+        { id: 'wide-word', title: unbroken('criterion_name_part_', 40), required: true },
       ],
       createdAt: stamp,
     },
@@ -491,10 +492,11 @@ for (const width of [
 }
 
 /**
- * In the explorer: how far the dialog, its panel and the page scroll sideways, the words that run past their card (or
- * past the panel, outside the cards), and the words cut across two lines although the row they sit in has room for
- * them. A row is a card's first line (a name and the note beside it), a criterion, a row of fields, a row of actions,
- * or else the block that holds the word. A line may break after a hyphen or a slash, and a path may break anywhere.
+ * In the explorer: how far the dialog, its panel and the page scroll sideways, the words and boxes that run past their
+ * card (or past the panel, outside the cards), the words cut across two lines although the row they sit in has room for
+ * them, and the notes and tags placed against the rule. A row is a card's first line (a name and the note beside it), a
+ * criterion, a row of fields, a row of actions, the room beside a checkbox, or else the block that holds the word. A
+ * line may break after a hyphen, and a path may break anywhere.
  */
 function measureExplorer() {
   const dialog = document.querySelector('.explorer-dialog');
@@ -509,6 +511,25 @@ function measureExplorer() {
       right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
     };
   };
+  const roomFor = (host: Element) => {
+    const choice = host.closest('.removal-repositories label');
+    const box = choice?.querySelector('input');
+    if (choice && box) {
+      const style = getComputedStyle(box);
+      const taken =
+        box.getBoundingClientRect().width +
+        parseFloat(style.marginLeft) +
+        parseFloat(style.marginRight) +
+        parseFloat(getComputedStyle(choice).columnGap);
+      const label = inside(choice);
+      return label.right - label.left - taken;
+    }
+    let row: Element =
+      host.closest('article > div:first-child, li, dl, .pin-actions, .export-links') ?? host;
+    while (getComputedStyle(row).display === 'inline' && row.parentElement) row = row.parentElement;
+    const room = inside(row);
+    return room.right - room.left;
+  };
   const pastCard: string[] = [];
   const cutWords: string[] = [];
   const texts = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
@@ -516,11 +537,8 @@ function measureExplorer() {
     const host = text.parentElement;
     if (!host || host.closest('.sr-only')) continue;
     const edge = inside(host.closest('article') ?? panel);
-    let row: Element =
-      host.closest('article > div:first-child, li, dl, .pin-actions, .export-links') ?? host;
-    while (getComputedStyle(row).display === 'inline' && row.parentElement) row = row.parentElement;
-    const room = inside(row);
-    for (const match of (text.nodeValue ?? '').matchAll(/[^\s/-]+[/-]*/gu)) {
+    const room = roomFor(host);
+    for (const match of (text.nodeValue ?? '').matchAll(/[^\s-]+-*/gu)) {
       const range = document.createRange();
       range.setStart(text, match.index);
       range.setEnd(text, match.index + match[0].length);
@@ -531,9 +549,75 @@ function measureExplorer() {
         pastCard.push(word);
       const width = lines.reduce((sum, line) => sum + line.width, 0);
       const drawnOn = new Set(lines.map((line) => Math.round(line.top))).size;
-      if (drawnOn > 1 && width < room.right - room.left - 0.5 && !host.closest('.tool-path'))
-        cutWords.push(word);
+      if (drawnOn > 1 && width < room - 0.5 && !host.closest('.tool-path')) cutWords.push(word);
     }
+  }
+  for (const card of panel.querySelectorAll('article')) {
+    const edge = inside(card);
+    for (const node of card.querySelectorAll('button, input, textarea, a')) {
+      const box = node.getBoundingClientRect();
+      if (box.width > 0 && (box.right > edge.right + 0.5 || box.left < edge.left - 0.5))
+        pastCard.push(node.tagName.toLowerCase());
+    }
+  }
+
+  // A card's note sits beside its name when both fit whole on the line and under it when they do not; a criterion's tag
+  // sits beside it unless the criterion's longest word and the tag do not fit side by side. The sizes come from copies
+  // of the two parts laid out on their own.
+  const misplaced: string[] = [];
+  const natural = (node: Element, width: 'max-content' | 'min-content') => {
+    const copy = node.cloneNode(true) as HTMLElement;
+    Object.assign(copy.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      width,
+      maxWidth: 'none',
+      flex: 'none',
+    });
+    node.parentElement?.append(copy);
+    const size = copy.getBoundingClientRect().width;
+    copy.remove();
+    return size;
+  };
+  const linesOf = (node: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((line) => line.width > 0.5);
+  };
+  const check = (row: Element, first: Element, second: Element, needed: number) => {
+    const room = inside(row);
+    const width = room.right - room.left;
+    if (Math.abs(needed - width) < 1) return;
+    const firstLines = linesOf(first);
+    const [start] = firstLines;
+    const end = firstLines.at(-1);
+    const [other] = linesOf(second);
+    if (!start || !end || !other) return;
+    const beside = other.top < start.bottom - 1 && other.bottom > start.top + 1;
+    const under = other.top >= end.bottom - 1;
+    if (needed < width ? !beside : !under)
+      misplaced.push(
+        `${(first.textContent ?? '').slice(0, 24)} ${needed < width ? 'beside' : 'under'}`,
+      );
+  };
+  for (const head of panel.querySelectorAll('article > div:first-child')) {
+    const name = head.querySelector(':scope > strong');
+    const note = head.querySelector(':scope > span');
+    if (!name || !note) continue;
+    const gap = parseFloat(getComputedStyle(head).columnGap);
+    check(head, name, note, natural(name, 'max-content') + gap + natural(note, 'max-content'));
+  }
+  for (const row of panel.querySelectorAll('li')) {
+    const criterion = row.querySelector(':scope > span');
+    const tag = row.querySelector(':scope > small');
+    if (!criterion || !tag) continue;
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    check(
+      row,
+      criterion,
+      tag,
+      natural(criterion, 'min-content') + gap + natural(tag, 'max-content'),
+    );
   }
   return {
     dialogSideways: dialog.scrollWidth - dialog.clientWidth,
@@ -541,6 +625,7 @@ function measureExplorer() {
     pageSideways: scroller.scrollWidth - scroller.clientWidth,
     pastCard: [...new Set(pastCard)].slice(0, 5),
     cutWords: [...new Set(cutWords)].slice(0, 5),
+    misplaced: misplaced.slice(0, 5),
   };
 }
 
@@ -550,6 +635,7 @@ const explorerFits = {
   pageSideways: 0,
   pastCard: [],
   cutWords: [],
+  misplaced: [],
 };
 
 /** Opens the workspace explorer and visits each of its tabs: each is drawn where it can be clicked, and fits. */
