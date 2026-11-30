@@ -1344,6 +1344,45 @@ for (const width of [360, 960, 1002, 1440]) {
   });
 }
 
+// A check whose run request stays open while the refresh gets no answer keeps Cancel check on, and the banner says so in
+// a longer line until no check is left to wait for. The first run waits for the test, and the runs after it end at once.
+for (const width of [360, 1002]) {
+  test(`the banner fits ${width} px while a check runs and the service is not answering`, async ({
+    page,
+  }) => {
+    let endFirstRun = () => {};
+    let runsEnd = false;
+    await page.route('**/api/v1/checks/*/run', async (route) => {
+      if (!runsEnd) {
+        await new Promise<void>((resolve) => {
+          endFirstRun = resolve;
+        });
+      }
+      await route.fulfill({ json: {} });
+    });
+    await page.clock.install();
+    await openWorkspace(page, width, 800);
+    await settled(page);
+    await page.getByRole('button', { name: 'Run approved checks' }).click();
+    const cancel = page.getByRole('button', { name: 'Cancel check' });
+    await expect(cancel).toBeEnabled();
+
+    await stopService(page);
+    const namesCancel = page.getByText(/but Cancel check stays on for the check in progress\./u);
+    await expect(namesCancel).toBeVisible();
+    expect(await page.evaluate(measureBanner)).toEqual({ bannerSideways: 0, bannerPastWindow: [] });
+    await expect(cancel).toBeEnabled();
+
+    runsEnd = true;
+    endFirstRun();
+    await expect(cancel).toHaveCount(0);
+    await expect(namesCancel).toHaveCount(0);
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Local service unavailable' }),
+    ).toBeVisible();
+  });
+}
+
 for (const width of [320, 360]) {
   test(`the workspace explorer fits ${width} px while the service is not answering`, async ({
     page,

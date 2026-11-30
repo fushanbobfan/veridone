@@ -7,6 +7,8 @@ All notable changes are documented here. This project follows Semantic Versionin
 ### Fixed
 
 - The workspace explorer's repository and check cards fit windows 320 px wide and wider when the browser draws no text below a minimum font size of up to 24 px, a setting in Firefox's and Chrome's font settings (Chrome's goes up to 24 px). A card's fields stayed in three columns, each at least as wide as its longest word, so every card in those tabs grew wider than the explorer and the list scrolled sideways: at a 16 px minimum by up to 128 px in windows 320 to 440 px wide, and at 24 px by up to 287 px in windows up to 600 px wide. A field that does not fit beside the others now goes to the next line, and at the page's own font sizes the fields sit where they did.
+- While the page waits for a check's result and its service has stopped answering, the banner above the page says that **Cancel check** stays on. The banner said only that the actions needing the service return when it answers, though Cancel check, which sends its request to the service, was on all the same. Playwright checks that the banner fits windows 360 and 1002 px wide with this line, in Chromium, Firefox, and WebKit.
+- **Cancel check** shows only while the page waits for a check's result. After the last check, it stayed on while the page fetched the workspace again, and a press then showed `check_run_not_active`; the evidence button now reads **Working…** while the workspace loads. A cancel that finds no check running, as when the check has just ended, shows "The check is not running."
 
 ## [1.3.0] - 2026-11-30
 

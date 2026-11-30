@@ -365,6 +365,11 @@ export function App() {
     bootstrap?.mode === 'local' && serviceUnavailable && lastReceivedAt
       ? receivedLabel(lastReceivedAt)
       : null;
+  // Cancel check stays on while the page waits for a check, though it sends its request to the service too, so the
+  // banner names it then.
+  const actionsWait = activeRunId
+    ? 'Actions that need the service return when it answers, but Cancel check stays on for the check in progress.'
+    : 'Actions that need the service return when it answers.';
   // Empty until then, and in the page from the start, so that a screen reader announces what appears in it.
   const serviceNotice = (
     <div className={lastData ? 'service-banner' : 'sr-only'} role="status">
@@ -372,8 +377,8 @@ export function App() {
         <>
           <strong>Local service unavailable</strong>
           <span>
-            Showing the last data received, {lastData}. Actions that need the service return when it
-            answers. Check that VeriDone is still running.
+            Showing the last data received, {lastData}. {actionsWait} Check that VeriDone is still
+            running.
           </span>
         </>
       )}
@@ -663,6 +668,8 @@ export function App() {
           );
         }
       }
+      // No check is left to wait for, so the reload after them offers nothing to cancel.
+      setActiveRunId(null);
       await reloadWorkspace();
       if (refusals.length > 0) setActionError(refusals.join(' '));
     } catch (caught) {

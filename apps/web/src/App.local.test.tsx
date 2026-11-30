@@ -198,6 +198,10 @@ function fakeService(
     }
   };
 
+  // The runs still going, each with the way its check ends, and every cancel the page sent.
+  const runs = new Map<string, () => void>();
+  const cancels: string[] = [];
+
   let loseNextVerdictAnswer = false;
   let dropNextVerdict = false;
   const record = (
@@ -279,6 +283,24 @@ function fakeService(
       }
       return json({ verdict, readiness }, 201);
     }
+    // A run lasts until its check ends or the page cancels it, and the service answers the run request then.
+    const run = /^\/api\/v1\/checks\/[^/]+\/run$/u.exec(url);
+    if (run && init?.method === 'POST') {
+      const { runId } = JSON.parse(String(init.body)) as { runId: string };
+      await new Promise<void>((resolve) => runs.set(runId, resolve));
+      runs.delete(runId);
+      return json({ runId, evidence: { id: `evidence-${runId}` } });
+    }
+    const cancel = /^\/api\/v1\/check-runs\/([^/]+)\/cancel$/u.exec(url);
+    if (cancel?.[1] && init?.method === 'POST') {
+      const end = runs.get(cancel[1]);
+      cancels.push(cancel[1]);
+      if (!end) {
+        return json({ error: 'check_run_not_active', message: 'The check is not running.' }, 404);
+      }
+      end();
+      return json({ cancelled: true }, 202);
+    }
     return json({ error: 'not_found' }, 404);
   });
 
@@ -305,6 +327,14 @@ function fakeService(
     },
     /** The verdicts recorded so far. */
     recorded: () => verdicts,
+    /** How many runs are still going. */
+    running: () => runs.size,
+    /** Ends the runs still going, as their checks finish. */
+    finishRuns: () => {
+      for (const end of runs.values()) end();
+    },
+    /** The run ids the page asked to cancel. */
+    cancels: () => cancels,
   };
 }
 
@@ -953,5 +983,85 @@ describe('a dialog closed before its answer lands', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 
     expect(shell?.classList.contains('mobile-detail')).toBe(true);
+  });
+});
+
+describe('a check that is running', () => {
+  /** The banner above the page while the service is not answering; undefined while it answers. */
+  const banner = () =>
+    screen
+      .queryAllByRole('status')
+      .find((node) => node.textContent?.startsWith('Local service unavailable'));
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+
+  it('can be cancelled until it ends, and the reload after it offers no cancel', async () => {
+    const service = fakeService(['work-c'], [unitTests]);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Re-run approved checks' }));
+    expect(
+      (await screen.findByRole<HTMLButtonElement>('button', { name: 'Cancel check' })).disabled,
+    ).toBe(false);
+    expect(service.running()).toBe(1);
+
+    // The check ends, and the page asks for the workspace again; that answer is slow, and nothing runs meanwhile.
+    const reload = service.holdNextBootstrap();
+    await act(async () => service.finishRuns());
+    await act(() => reload.request);
+    expect(screen.queryByRole('button', { name: 'Cancel check' })).toBeNull();
+    expect(button('Working…').disabled).toBe(true);
+
+    await act(async () => reload.answer());
+    expect(
+      (await screen.findByRole<HTMLButtonElement>('button', { name: 'Re-run approved checks' }))
+        .disabled,
+    ).toBe(false);
+    expect(service.cancels()).toEqual([]);
+  });
+
+  it('can still be cancelled while the service is not answering, and the banner says so until it ends', async () => {
+    const service = fakeService(['work-c'], [unitTests]);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Re-run approved checks' }));
+    await screen.findByRole('button', { name: 'Cancel check' });
+
+    // The refresh gets no answer for two rounds, as from a service that hangs.
+    const silent = service.holdNextBootstrap();
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    await act(() => silent.request);
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    await waitFor(() => expect(banner()).toBeTruthy());
+    expect(banner()?.textContent).toContain(
+      'Actions that need the service return when it answers, but Cancel check stays on for the check in progress. Check that VeriDone is still running.',
+    );
+    expect(button('Cancel check').disabled).toBe(false);
+
+    // The cancel reaches the service, which ends the run, and the reload after it gets no answer either.
+    const reload = service.holdNextBootstrap();
+    await user.click(button('Cancel check'));
+    await act(() => reload.request);
+    expect(service.cancels()).toHaveLength(1);
+    expect(service.running()).toBe(0);
+    expect(banner()?.textContent).toContain(
+      'Actions that need the service return when it answers. Check that VeriDone is still running.',
+    );
+    expect(banner()?.textContent).not.toContain('Cancel check');
+    expect(button('Working…').disabled).toBe(true);
+
+    await act(async () => {
+      reload.answer();
+      silent.answer();
+    });
+    await waitFor(() => expect(banner()).toBeUndefined());
+    expect(button('Re-run approved checks').disabled).toBe(false);
   });
 });
