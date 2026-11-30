@@ -435,6 +435,12 @@ export function App() {
                 )
               : 'This work item was removed after this dialog opened.'
           }
+          removedSinceOpened={
+            !bootstrap.workItems.some((item) => item.id === verdictIntent.workItemId)
+          }
+          verdictsOnRecord={bootstrap.verdicts.filter(
+            (verdict) => verdict.workItemId === verdictIntent.workItemId,
+          )}
           decision={verdictIntent.decision}
           overrideRequired={verdictIntent.overrideRequired}
           csrfToken={bootstrap.csrfToken}

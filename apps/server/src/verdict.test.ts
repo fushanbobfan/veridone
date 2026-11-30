@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { VerdictConflictError } from './database.js';
 import { buildAcceptancePacket } from './packet.js';
@@ -11,6 +11,7 @@ import { boundWorkspace } from './test-fixtures.js';
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
@@ -179,6 +180,247 @@ describe('verdicts are compare-and-swap writes', () => {
     expect(() =>
       fixture.database.recordVerdict({ ...verdict, note: 'Reviewer B.' }, expected),
     ).toThrow(VerdictConflictError);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('records a verdict sent again with its id once, and answers again with that record', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const id = randomUUID();
+
+    const first = await fixture.decide<VerdictResponse>('rejected', 'Not this way.', {
+      expected,
+      id,
+    });
+    // The first answer never reached the page, which sends the same verdict again.
+    const again = await fixture.decide<VerdictResponse>('rejected', 'Not this way.', {
+      expected,
+      id,
+    });
+
+    expect(first.status).toBe(201);
+    expect(first.body.verdict.id).toBe(id);
+    expect(again.status).toBe(200);
+    expect(again.body.verdict).toEqual(first.body.verdict);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('refuses a verdict sent again with its id once its work item is removed, and records nothing more', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const id = randomUUID();
+    const first = await fixture.decide<VerdictResponse>('rejected', 'Not this way.', {
+      expected,
+      id,
+    });
+    expect(first.status).toBe(201);
+    expect(first.body.verdict.id).toBe(id);
+    // The first answer never reached the page, and another window removed the work item before it was sent again.
+    const removal = await fixture.post(`/api/v1/work-items/${fixture.workItemId}/remove`, {
+      reason: 'Added by mistake.',
+      expected: { claimHash: expected.claimHash },
+    });
+    expect(removal.status).toBe(200);
+
+    const again = await fixture.decide<{ error: string; message: string }>(
+      'rejected',
+      'Not this way.',
+      { expected, id },
+    );
+
+    expect(again.status).toBe(409);
+    expect(again.body.error).toBe('record_removed');
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('refuses a verdict sent again with its id and another decision or note', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const id = randomUUID();
+    await fixture.decide('rejected', 'Not this way.', { expected, id });
+
+    const edited = await fixture.decide<ConflictResponse>('rejected', 'Edited after the error.', {
+      expected,
+      id,
+    });
+    const changed = await fixture.decide<ConflictResponse>('changes-requested', 'Not this way.', {
+      expected,
+      id,
+    });
+
+    for (const response of [edited, changed]) {
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ error: 'verdict_conflict', reason: 'sent-changed' });
+      expect(response.body.message).toMatch(/recorded when it was first sent/u);
+    }
+    expect(
+      fixture.database.listVerdicts(fixture.workItemId).map((verdict) => verdict.note),
+    ).toEqual(['Not this way.']);
+  }, 60_000);
+
+  it('refuses a verdict id that is not a UUID', async () => {
+    const fixture = await workspace();
+
+    const response = await fixture.decide<{ error: string }>('rejected', 'Not this way.', {
+      id: 'chosen-by-hand',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('invalid_request');
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toEqual([]);
+  }, 60_000);
+
+  it('returns the recorded verdict when the store is asked to record the same id again', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const verdict = {
+      id: randomUUID(),
+      workItemId: fixture.workItemId,
+      decision: 'rejected' as const,
+      note: 'Reviewer A.',
+      snapshotFingerprint: expected.fingerprint ?? '',
+      contractVersion: 'default-v1',
+      evidenceIds: [],
+      overrideReason: null,
+    };
+
+    // A request that passed the route's own look before another one with the same id wrote finds it here.
+    const first = fixture.database.recordVerdict(verdict, expected);
+    const second = fixture.database.recordVerdict(verdict, expected);
+
+    expect(second).toEqual(first);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('compares an id recorded again with the reason its request sent, also inside the store', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const verdict = {
+      id: randomUUID(),
+      workItemId: fixture.workItemId,
+      decision: 'accepted' as const,
+      note: 'Reviewed by hand.',
+      snapshotFingerprint: expected.fingerprint ?? '',
+      contractVersion: 'default-v1',
+      evidenceIds: [],
+      overrideReason: 'The maintainer reviewed the diff by hand.',
+    };
+    const first = fixture.database.recordVerdict(verdict, expected);
+
+    // A server that found every gate passing records no reason, while its request sent the same one.
+    const sent = {
+      workItemId: verdict.workItemId,
+      decision: verdict.decision,
+      note: verdict.note,
+      overrideReason: verdict.overrideReason,
+    };
+    const second = fixture.database.recordVerdict(
+      { ...verdict, overrideReason: null },
+      expected,
+      sent,
+    );
+
+    expect(second).toEqual(first);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('hands the store the override reason its request sent', async () => {
+    const fixture = await workspace();
+    const checkId = await fixture.approveCheck('process.stdout.write("verified")');
+    const id = randomUUID();
+    const reason = 'The maintainer reviewed the diff by hand.';
+    const first = await fixture.decide<VerdictResponse>('accepted', 'Reviewed by hand.', {
+      id,
+      overrideReason: reason,
+    });
+    expect(first.body.verdict.overrideReason).toBe(reason);
+    const run = await fixture.post<{ readiness: { ready: boolean } }>(
+      `/api/v1/checks/${checkId}/run`,
+      { workItemId: fixture.workItemId },
+    );
+    expect(run.body.readiness.ready).toBe(true);
+
+    // The route's own look misses, as on a second server that looked before the first one wrote. Every gate passes now,
+    // so the record this request would write keeps no reason; the store compares the reason the request sent.
+    vi.spyOn(fixture.database, 'verdictSentBefore').mockReturnValueOnce(null);
+    const again = await fixture.decide<VerdictResponse>('accepted', 'Reviewed by hand.', {
+      id,
+      overrideReason: reason,
+    });
+
+    expect(again.body.verdict).toEqual(first.body.verdict);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('answers a verdict kept with no override reason as the same when sent again with one', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const id = randomUUID();
+    // A rejection keeps no override reason, whatever its request sent.
+    const first = await fixture.decide<VerdictResponse>('rejected', 'Not this way.', {
+      expected,
+      id,
+      overrideReason: 'Sent with the rejection.',
+    });
+    expect(first.status).toBe(201);
+    expect(first.body.verdict.overrideReason).toBeNull();
+
+    const again = await fixture.decide<VerdictResponse>('rejected', 'Not this way.', {
+      expected,
+      id,
+      overrideReason: 'Another reason.',
+    });
+
+    expect(again.status).toBe(200);
+    expect(again.body.verdict).toEqual(first.body.verdict);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('records one verdict when two requests carry the same id at once', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    const id = randomUUID();
+
+    // In one server the second request finds the first at the route's own look, since nothing awaits between that look
+    // and the write. The store's look, which two servers on one database file need, is checked through the store on
+    // one connection by the two tests above.
+    const responses = await Promise.all([
+      fixture.decide<VerdictResponse>('rejected', 'Not this way.', { expected, id }),
+      fixture.decide<VerdictResponse>('rejected', 'Not this way.', { expected, id }),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 201]);
+    expect(responses[0]?.body.verdict.id).toBe(id);
+    expect(responses[1]?.body.verdict.id).toBe(id);
+    expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
+  }, 60_000);
+
+  it('refuses a verdict sent again with its id and another override reason', async () => {
+    const fixture = await workspace();
+    const expected = await fixture.expectedState();
+    await fixture.approveCheck('process.stdout.write("verified")');
+    const id = randomUUID();
+    const first = await fixture.decide<VerdictResponse>('accepted', 'Reviewed by hand.', {
+      expected,
+      id,
+      overrideReason: 'The maintainer reviewed the diff by hand.',
+    });
+    expect(first.body.verdict.overrideReason).toBe('The maintainer reviewed the diff by hand.');
+
+    const edited = await fixture.decide<ConflictResponse>('accepted', 'Reviewed by hand.', {
+      expected,
+      id,
+      overrideReason: 'Edited after the error.',
+    });
+    const same = await fixture.decide<VerdictResponse>('accepted', 'Reviewed by hand.', {
+      expected,
+      id,
+      overrideReason: 'The maintainer reviewed the diff by hand.',
+    });
+
+    expect(edited.status).toBe(409);
+    expect(edited.body.reason).toBe('sent-changed');
+    expect(same.status).toBe(200);
     expect(fixture.database.listVerdicts(fixture.workItemId)).toHaveLength(1);
   }, 60_000);
 

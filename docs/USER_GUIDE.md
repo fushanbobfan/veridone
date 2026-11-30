@@ -54,7 +54,7 @@ Acceptance is locked until the binding matches the repository's current state, e
 
 **Accept**, **Request changes**, and **Reject** append a verdict bound to the current fingerprint and contract. The verdict dialog names the work item, commit, and fingerprint it records against. Recording a decision never edits an earlier verdict. After the repository changes, the review view marks the earlier verdict superseded and the item can be decided again; the history keeps both.
 
-The dialog holds on to the state it showed when it opened: the repository fingerprint, the claim, and the latest verdict. If any of them changes before you record your decision, the dialog says so and the service refuses the verdict; close the dialog, review the current state, and decide again.
+The dialog holds on to the state it showed when it opened: the repository fingerprint, the claim, and the latest verdict. If any of them changes before you record your decision, the dialog says so and the service refuses the verdict; close the dialog, review the current state, and decide again. A decision the service recorded but whose answer never reached the page shows as recorded once the page refreshes, and sending it again from the same dialog records nothing more. If you edited the note after sending, or the override reason of a decision recorded with one, the dialog says the decision is recorded as it was sent.
 
 While a repository cannot be read, because its folder is gone, its root waits for approval, or Git will not start, the review says why and a plain acceptance stays locked. **Reject**, **Request changes**, and **Override lock** still record, against the last state VeriDone captured.
 
