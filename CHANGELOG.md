@@ -4,6 +4,8 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-30
+
 ### Added
 
 - `pnpm walk:first-workspace`, `pnpm walk:upgrade`, and `pnpm walk:dead-ends` rerun the release walks from a clone, and `pnpm walk:release` runs the local gates and the walks at one commit. The **Release walks** workflow runs the walks on Ubuntu, Windows, and macOS after each merge and every Monday.
@@ -12,6 +14,8 @@ All notable changes are documented here. This project follows Semantic Versionin
 ### Changed
 
 - A repository capture starts fewer processes, so the bootstrap that every page load of the local app and its 15-second refresh run is faster with many repositories. On Windows most Git commands now start as one process: VeriDone starts the `git.exe` in Git's own program directory, without a console. Each command used to take three processes: Git for Windows' `cmd\git.exe` launcher, a console host, and `git.exe`. A capture of a repository with no changes runs three fewer Git commands: seven in place of ten when it has a commit and no submodules. With 20 small repositories on a Windows machine, the bootstrap's median went from 1.9 s to 1.0 s when the repositories have no changes, and from 1.9 s to 1.4 s when each has changes. Snapshots stay the same, so evidence bound before the upgrade stays bound.
+- Building from source is supported on Node.js 22.18 or a later 22.x, 24.11 or a later 24.x, or 26 or later, the versions `tsup` 9 supports, and `engines` in package.json says so. The unit tests need 22.22.2 or a later 22.x, 24.15 or a later 24.x, or 26 or later, the versions jsdom 31 supports.
+- Updated `hono` to 4.13.19, `@hono/node-server` to 2.1.11, `better-sqlite3` to 13.2.0, `lucide-react` to 1.77.0, and `motion` to 14.14.0, and among the build and test tools `tsup` to 9.0.0, `vite` to 8.3.8, `vitest` to 5.1.1, and `jsdom` to 31.0.1.
 
 ### Fixed
 
@@ -155,6 +159,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 - Responsive keyboard-complete UI, persistent themes, reduced motion, synthetic public demo, and workspace explorer.
 - Windows/macOS/Linux CI, Chromium/Firefox/WebKit acceptance tests, axe WCAG scans, CodeQL, dependency audit, license policy, and secret scan.
 
+[1.3.0]: https://github.com/fushanbobfan/veridone/releases/tag/v1.3.0
 [1.2.0]: https://github.com/fushanbobfan/veridone/releases/tag/v1.2.0
 [1.1.0]: https://github.com/fushanbobfan/veridone/releases/tag/v1.1.0
 [1.0.2]: https://github.com/fushanbobfan/veridone/releases/tag/v1.0.2

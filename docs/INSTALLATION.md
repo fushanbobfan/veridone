@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Windows 10/11, current macOS, or a maintained Linux distribution.
-- Node.js 22 or newer.
+- Node.js 22.18 or a later 22.x, 24.11 or a later 24.x, or 26 or later.
 - Git 2.32 or newer, on an absolute `PATH` entry or named by `VERIDONE_GIT`.
 - pnpm 11.9.0. Corepack can activate it with `corepack prepare pnpm@11.9.0 --activate`.
 

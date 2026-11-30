@@ -14,7 +14,7 @@ VeriDone is loopback-only and has no telemetry. It does not upload your reposito
 
 ## Set up
 
-Prerequisites: Git, Node.js 22+, and pnpm 11.9.0.
+Prerequisites: Git, pnpm 11.9.0, and Node.js 22.18 or a later 22.x, 24.11 or a later 24.x, or 26 or later.
 
 ```bash
 git clone https://github.com/fushanbobfan/veridone.git
