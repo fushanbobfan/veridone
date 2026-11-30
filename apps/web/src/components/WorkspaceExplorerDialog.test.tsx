@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -478,6 +478,38 @@ describe('workspace explorer removal', () => {
     rerender(<WorkspaceExplorerDialog {...props} open={false} />);
     rerender(<WorkspaceExplorerDialog {...props} />);
     expect(screen.queryByText(/listed under Removed/u)).toBeNull();
+  });
+
+  it('shows a removal answered after it closed in the next opening and leaves focus there', async () => {
+    const user = userEvent.setup();
+    let removed = () => {};
+    const props = {
+      ...explorer,
+      section: 'repositories' as const,
+      bootstrap: inWorkspace,
+      onRemoveRepository: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            removed = resolve;
+          }),
+      ),
+    };
+    const { rerender } = render(<WorkspaceExplorerDialog {...props} />);
+    await user.click(screen.getByRole('button', { name: 'Remove app' }));
+    await user.type(screen.getByLabelText('Why it is removed'), 'Moved to another disk.');
+    await user.click(screen.getByRole('button', { name: 'Remove this repository' }));
+
+    // The removal is slow; the operator closes the explorer and opens it again.
+    rerender(<WorkspaceExplorerDialog {...props} open={false} />);
+    rerender(<WorkspaceExplorerDialog {...props} />);
+    const close = screen.getByRole('button', { name: 'Close workspace explorer' });
+    close.focus();
+
+    await act(async () => removed());
+
+    // The operator has not seen this outcome, so the next opening shows it; focus stays where they put it.
+    expect(await screen.findByText(/listed under Removed/u)).toBeTruthy();
+    expect(document.activeElement).toBe(close);
   });
 
   it('keeps focus inside the dialog when the operator keeps the record', async () => {

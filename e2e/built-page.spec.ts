@@ -9,6 +9,7 @@ import {
   refused,
   standInService,
   workspace,
+  type Answer,
 } from './stand-in-service.js';
 
 declare global {
@@ -477,4 +478,232 @@ test('the evidence button shows a busy cursor only while its action runs', async
   await expect(serviceStopped(page)).toBeVisible();
   await expect(rebind).toBeDisabled();
   await expect(rebind).toHaveCSS('cursor', 'not-allowed');
+});
+
+/** Holds the next bootstrap answer: `asked` settles when the page asks, and `land` answers with `body` from then on. */
+function holdNextAnswer(service: { answer: Answer }, body: unknown) {
+  let asked = () => {};
+  let land = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    asked = resolve;
+  });
+  const landed = new Promise<void>((resolve) => {
+    land = resolve;
+  });
+  service.answer = async (route) => {
+    asked();
+    await landed;
+    await route.fulfill({ json: body });
+  };
+  return { asked: arrived, land };
+}
+
+const [firstItem] = workspace.workItems;
+/** The stand-in workspace with a second work item, ready for a verdict like the first. */
+const twoItems = {
+  ...workspace,
+  workItems: [
+    ...workspace.workItems,
+    { ...firstItem, id: 'second-item', title: 'Another claim to review', claimHash: 'second' },
+  ],
+  readiness: { ...workspace.readiness, 'second-item': workspace.readiness['work-item'] },
+};
+
+const firstAccepted = {
+  ...twoItems,
+  workItems: twoItems.workItems.map((item) =>
+    item.id === 'work-item' ? { ...item, humanVerdict: 'accepted' } : item,
+  ),
+  verdicts: [
+    {
+      id: 'verdict',
+      workItemId: 'work-item',
+      decision: 'accepted',
+      note: 'Reviewed the change.',
+      decidedAt: '2026-11-01T00:00:00.000Z',
+      snapshotFingerprint: 'current-state',
+      overrideReason: null,
+      sequence: 1,
+      previousVerdictId: null,
+      claimHash: 'stand-in',
+    },
+  ],
+};
+
+const firstRemoved = {
+  ...twoItems,
+  workItems: twoItems.workItems.filter((item) => item.id !== 'work-item'),
+  removed: {
+    ...twoItems.removed,
+    workItems: [
+      { ...firstItem, removedAt: '2026-11-01T00:00:00.000Z', removedReason: 'Added by mistake.' },
+    ],
+  },
+  readiness: { 'second-item': twoItems.readiness['second-item'] },
+};
+
+const row = (page: Page, title: string) =>
+  page.getByRole('button', { name: new RegExp(title, 'u') });
+
+test('a verdict dialog for another work item stays as it is when an earlier verdict lands', async ({
+  page,
+}) => {
+  const service = await standInService(page, twoItems);
+  await page.route('**/api/v1/work-items/*/verdicts', answers({}));
+  await page.clock.install();
+  await page.goto('/');
+
+  await page.getByRole('button', { name: 'Accept work' }).click();
+  const first = page.getByRole('dialog', { name: 'Accept this work' });
+  await first.getByLabel('Decision note').fill('Reviewed the change.');
+  // The verdict is recorded and the refresh after it is slow, so the reviewer closes the dialog and moves on.
+  const refresh = holdNextAnswer(service, firstAccepted);
+  await first.getByRole('button', { name: 'Record acceptance' }).click();
+  await refresh.asked;
+  await first.getByRole('button', { name: 'Cancel' }).click();
+  await expect(first).toHaveCount(0);
+  await row(page, 'Another claim to review').click();
+  await expect(page.getByRole('heading', { name: 'Another claim to review' })).toBeVisible();
+  await page.clock.fastForward(300);
+
+  await page.getByRole('button', { name: 'Request changes' }).click();
+  const second = page.getByRole('dialog', { name: 'Request changes' });
+  await page.clock.fastForward(50);
+  const note = second.getByLabel('Decision note');
+  await note.fill('Cover the empty case.');
+
+  refresh.land();
+  await expect(row(page, 'Stand-in work item').getByText('Decided')).toBeVisible();
+  await page.clock.fastForward(1_000);
+  await expect(second).toBeVisible();
+  await expect(note).toHaveValue('Cover the empty case.');
+  await expect(note).toBeFocused();
+  await expect(second.getByRole('button', { name: 'Record request' })).toBeEnabled();
+});
+
+test('a removal that lands after its dialog closed leaves focus where the operator went', async ({
+  page,
+}) => {
+  const service = await standInService(page, twoItems);
+  await page.route('**/api/v1/work-items/*/remove', answers({}));
+  await page.clock.install();
+  await page.goto('/');
+
+  await page.getByRole('button', { name: 'Remove work item' }).click();
+  const removal = page.getByRole('dialog', { name: 'Remove this work item' });
+  await removal.getByLabel('Why it is removed').fill('Added by mistake.');
+  const refresh = holdNextAnswer(service, firstRemoved);
+  await removal.getByRole('button', { name: 'Remove work item' }).click();
+  await refresh.asked;
+  await removal.getByRole('button', { name: 'Keep it' }).click();
+  await expect(removal).toHaveCount(0);
+  await page.clock.fastForward(50);
+
+  // The operator moves on to the search while the removal is on its way. Both work items name this repository, so
+  // the removed one stays listed until the refresh takes it away.
+  const search = page.getByRole('searchbox', { name: 'Search reviews' });
+  await search.fill('stand-in');
+  await expect(row(page, 'Stand-in work item')).toHaveCount(1);
+
+  refresh.land();
+  await expect(row(page, 'Stand-in work item')).toHaveCount(0);
+  // The page moves focus to what it shows 240 ms after a removal lands, unless focus went somewhere else meanwhile.
+  await page.clock.fastForward(1_000);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('stand-in');
+});
+
+test('a removal that lands after its dialog closed moves focus on when the operator stayed', async ({
+  page,
+}) => {
+  const service = await standInService(page, twoItems);
+  await page.route('**/api/v1/work-items/*/remove', answers({}));
+  await page.clock.install();
+  await page.goto('/');
+
+  // Opened from the keyboard, so the button holds focus in WebKit too, where a click gives a button none.
+  const remove = page.getByRole('button', { name: 'Remove work item' });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  const removal = page.getByRole('dialog', { name: 'Remove this work item' });
+  await removal.getByLabel('Why it is removed').fill('Added by mistake.');
+  const refresh = holdNextAnswer(service, firstRemoved);
+  await removal.getByRole('button', { name: 'Remove work item' }).click();
+  await refresh.asked;
+  await removal.getByRole('button', { name: 'Keep it' }).click();
+  await expect(removal).toHaveCount(0);
+  await page.clock.fastForward(50);
+  // Closing the dialog hands focus back to the Remove button, which leaves with the removed work item.
+  await expect(remove).toBeFocused();
+
+  refresh.land();
+  await expect(row(page, 'Stand-in work item')).toHaveCount(0);
+  await page.clock.fastForward(1_000);
+  await expect(page.getByRole('heading', { name: 'Another claim to review' })).toBeVisible();
+  await expect(page.locator('#review-detail')).toBeFocused();
+});
+
+test('a removal that lands after its dialog closed leaves a phone on the inbox the operator went back to', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const service = await standInService(page, twoItems);
+  await page.route('**/api/v1/work-items/*/remove', answers({}));
+  await page.clock.install();
+  await page.goto('/');
+
+  await row(page, 'Stand-in work item').click();
+  await page.clock.fastForward(300);
+  await page.getByRole('button', { name: 'Remove work item' }).click();
+  const removal = page.getByRole('dialog', { name: 'Remove this work item' });
+  await removal.getByLabel('Why it is removed').fill('Added by mistake.');
+  const refresh = holdNextAnswer(service, firstRemoved);
+  await removal.getByRole('button', { name: 'Remove work item' }).click();
+  await refresh.asked;
+  await removal.getByRole('button', { name: 'Keep it' }).click();
+  await expect(removal).toHaveCount(0);
+  await page.clock.fastForward(50);
+  // The operator goes back to the inbox while the removal is on its way.
+  await page.getByRole('button', { name: 'Review inbox' }).click();
+  const inboxTitle = page.locator('#inbox-title');
+  await expect(inboxTitle).toBeVisible();
+
+  refresh.land();
+  await expect(row(page, 'Stand-in work item')).toHaveCount(0);
+  await page.clock.fastForward(1_000);
+  await expect(inboxTitle).toBeVisible();
+  await expect(inboxTitle).not.toBeFocused();
+});
+
+test('a removal that lands while the operator stayed leaves focus in the search they go to next', async ({
+  page,
+}) => {
+  const service = await standInService(page, twoItems);
+  await page.route('**/api/v1/work-items/*/remove', answers({}));
+  await page.clock.install();
+  await page.goto('/');
+
+  const remove = page.getByRole('button', { name: 'Remove work item' });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  const removal = page.getByRole('dialog', { name: 'Remove this work item' });
+  await removal.getByLabel('Why it is removed').fill('Added by mistake.');
+  const refresh = holdNextAnswer(service, firstRemoved);
+  await removal.getByRole('button', { name: 'Remove work item' }).click();
+  await refresh.asked;
+  await removal.getByRole('button', { name: 'Keep it' }).click();
+  await expect(removal).toHaveCount(0);
+  await page.clock.fastForward(50);
+  await expect(remove).toBeFocused();
+
+  // The removal lands with the operator still on its review, and they go to the search before the page moves focus.
+  // The page clock runs by itself after install, so it is paused first: the move 240 ms after landing cannot run
+  // before the operator reaches the search.
+  await page.clock.pauseAt(Date.now() + 1_000);
+  refresh.land();
+  await expect(row(page, 'Stand-in work item')).toHaveCount(0);
+  const search = page.getByRole('searchbox', { name: 'Search reviews' });
+  await search.focus();
+  await page.clock.fastForward(1_000);
+  await expect(search).toBeFocused();
 });

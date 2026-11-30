@@ -3,15 +3,18 @@ import { GitBranch, GitCommitHorizontal, ShieldCheck, X } from 'lucide-react';
 
 import type { RepositoryDto } from '../api.js';
 import { useDialogFocus } from './useDialogFocus.js';
+import { useStillOpen } from './useStillOpen.js';
 
 export function RepositoryLinkDialog({
   open,
+  workItemId,
   workItemTitle,
   repositories,
   onClose,
   onLink,
 }: {
   open: boolean;
+  workItemId: string;
   workItemTitle: string;
   repositories: RepositoryDto[];
   onClose: () => void;
@@ -26,6 +29,13 @@ export function RepositoryLinkDialog({
   const [error, setError] = useState<string | null>(null);
 
   useDialogFocus(open, onClose, dialog, closeButton);
+  // Each opening starts over, so a link answered after its opening closed neither closes the next opening nor frees its
+  // button. Its refusal shows when the dialog opens again for the same work item.
+  const stillOpen = useStillOpen(open, true);
+  const bindsNow = useRef(workItemId);
+  useEffect(() => {
+    bindsNow.current = workItemId;
+  });
 
   useEffect(() => {
     if (!open) {
@@ -34,6 +44,9 @@ export function RepositoryLinkDialog({
       setError(null);
     }
   }, [open]);
+
+  // A refusal kept for the next opening belongs to its work item; another selected meanwhile starts without it.
+  useEffect(() => setError(null), [workItemId]);
 
   if (!open) return null;
 
@@ -48,15 +61,19 @@ export function RepositoryLinkDialog({
       setError('Choose the repository whose current snapshot belongs to this claim.');
       return;
     }
+    const shown = stillOpen();
+    const linking = workItemId;
     setSaving(true);
     setError(null);
     try {
       await onLink(selected.id);
-      onClose();
+      if (shown()) onClose();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The repository could not be linked.');
+      if (shown() || bindsNow.current === linking) {
+        setError(caught instanceof Error ? caught.message : 'The repository could not be linked.');
+      }
     } finally {
-      setSaving(false);
+      if (shown()) setSaving(false);
     }
   };
 

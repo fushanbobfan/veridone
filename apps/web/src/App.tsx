@@ -32,7 +32,7 @@ import type { WorkspaceSection } from './components/Navigation.js';
 import { ReviewDetail } from './components/ReviewDetail.js';
 import { ReviewInbox } from './components/ReviewInbox.js';
 import { VerdictDialog } from './components/VerdictDialog.js';
-import { focusCurrentView } from './components/useDialogFocus.js';
+import { dialogOpen, focusCurrentView } from './components/useDialogFocus.js';
 import { WorkspaceDialog } from './components/WorkspaceDialog.js';
 import { WorkspaceExplorerDialog } from './components/WorkspaceExplorerDialog.js';
 import { demoReviews, type ReviewState } from './data.js';
@@ -126,6 +126,28 @@ function verdictLabel(verdict: VerdictDto, currentFingerprint: string | undefine
   return `${verdict.decision}${override}${superseded}`;
 }
 
+/**
+ * Says whether the operator is on the review the page shows: it is on screen, and focus is inside it, on its inbox row,
+ * or nowhere. A phone showing the inbox, or focus in the search or another work item, means they went elsewhere.
+ */
+function operatorOnReview(): boolean {
+  const review = document.getElementById('review-detail');
+  // A phone hides the review pane with display: none, which both answers report in every browser.
+  const onScreen =
+    review !== null &&
+    (typeof review.checkVisibility === 'function'
+      ? review.checkVisibility()
+      : review.offsetParent !== null);
+  if (!review || !onScreen) return false;
+  const focused = document.activeElement;
+  return (
+    focused === null ||
+    focused === document.body ||
+    review.contains(focused) ||
+    focused.closest('.review-row[aria-pressed="true"]') !== null
+  );
+}
+
 /** Names the moment of a page's last answer; the date counts on a page left open overnight. */
 function receivedLabel(receivedAt: Date): string {
   return receivedAt.toLocaleString(undefined, {
@@ -191,7 +213,40 @@ export function App() {
   // The link dialog names the work item it binds, and a removal elsewhere can move the selection under it.
   useEffect(() => setRepositoryDialogOpen(false), [selected?.id]);
 
+  // The review on the page; a refresh that takes it away reads it to see whether the operator stayed on it. Only a review
+  // of the workspace counts: the labeled demo a page shows before its service answers is no work item that can leave.
+  const shownReviewId = useRef<string | undefined>(undefined);
+  const showingWorkspace = useRef(false);
+  useEffect(() => {
+    shownReviewId.current = selected?.id;
+  });
+
+  // The form for a new check on the selected work item's repository, or for the check being replaced.
+  const selectedWorkItem = selected
+    ? bootstrap?.workItems.find((item) => item.id === selected.id)
+    : undefined;
+  const checkRepositoryId =
+    replacingCheck?.repositoryId ??
+    (bootstrap && selectedWorkItem?.repositoryId
+      ? repositoryOf(bootstrap, selectedWorkItem.repositoryId)?.id
+      : undefined);
+  // A new check's form closes when no work item names a repository for it, so it does not open again by itself when one
+  // arrives.
+  useEffect(() => {
+    if (!checkRepositoryId) setCheckDialogOpen(false);
+  }, [checkRepositoryId]);
+
   const receiveBootstrap = useCallback((next: BootstrapDto) => {
+    // The review on the page leaving, as when a removal lands from this page or another window: an operator still on it
+    // moves on with the page to what shows next, unless a dialog holds focus. Read before the refresh moves the selection.
+    const shown = shownReviewId.current;
+    const followOn =
+      showingWorkspace.current &&
+      next.mode === 'local' &&
+      shown !== undefined &&
+      !next.workItems.some((item) => item.id === shown) &&
+      !dialogOpen() &&
+      operatorOnReview();
     setBootstrap(next);
     setLastReceivedAt(new Date());
     setConnectionState(next.mode === 'local' ? 'ready' : 'demo');
@@ -199,6 +254,12 @@ export function App() {
     setActionError((current) => (current === serviceDidNotAnswer ? null : current));
     if (next.mode === 'local') {
       setSelectedId((current) => selectionAfterRefresh(current, next));
+    }
+    showingWorkspace.current = next.mode === 'local';
+    if (followOn) {
+      setMobilePane('inbox');
+      window.clearTimeout(focusTimer.current);
+      focusTimer.current = window.setTimeout(focusCurrentView, 240);
     }
   }, []);
 
@@ -320,17 +381,37 @@ export function App() {
   );
 
   // The next item takes its place, or the empty page does; the button that opened the dialog left with the old review.
-  const afterWorkItemRemoved = async () => {
+  // Once the dialog has closed, the refresh that takes the review away decides alone, whichever refresh that is.
+  const afterWorkItemRemoved = async (stillShown: () => boolean) => {
     await reloadWorkspace();
+    if (!stillShown()) return;
     setMobilePane('inbox');
     window.clearTimeout(focusTimer.current);
     focusTimer.current = window.setTimeout(focusCurrentView, 240);
   };
 
+  const checkDialog =
+    bootstrap && checkRepositoryId ? (
+      <CheckDialog
+        // A new key starts the form over from the check being replaced, or from the defaults.
+        key={replacingCheck?.id ?? checkRepositoryId}
+        open={checkDialogOpen}
+        repositoryId={checkRepositoryId}
+        csrfToken={bootstrap.csrfToken}
+        replacing={replacingCheck}
+        onClose={() => {
+          setCheckDialogOpen(false);
+          setReplacingCheck(null);
+        }}
+        onAdded={reloadWorkspace}
+      />
+    ) : null;
+
   // Rendered at one place in both views, so that their messages survive the first work item arriving or the last one
   // leaving. The key keeps them the same dialogs while the views place them at different positions.
   const sharedDialogs = (
     <Fragment key="shared-dialogs">
+      {checkDialog}
       {bootstrap && (
         <AddSourceDialog
           open={sourceDialogOpen}
@@ -365,6 +446,7 @@ export function App() {
         <RemoveWorkItemDialog
           open
           workItem={removingWorkItem}
+          removedSinceOpened={!bootstrap.workItems.some((item) => item.id === removingWorkItem.id)}
           evidenceCount={
             bootstrap.evidence.filter((record) => record.workItemId === removingWorkItem.id).length
           }
@@ -438,24 +520,6 @@ export function App() {
     </Fragment>
   );
 
-  // The form for a new check on this repository, or for the check being replaced.
-  const checkDialog = (repositoryId: string | undefined) =>
-    bootstrap && repositoryId ? (
-      <CheckDialog
-        // A new key starts the form over from the check being replaced, or from the defaults.
-        key={replacingCheck?.id ?? repositoryId}
-        open={checkDialogOpen}
-        repositoryId={repositoryId}
-        csrfToken={bootstrap.csrfToken}
-        replacing={replacingCheck}
-        onClose={() => {
-          setCheckDialogOpen(false);
-          setReplacingCheck(null);
-        }}
-        onAdded={reloadWorkspace}
-      />
-    ) : null;
-
   if (!selected) {
     const recorded = Boolean(
       bootstrap &&
@@ -511,7 +575,6 @@ export function App() {
               Restore a backup
             </button>
           )}
-          {checkDialog(replacingCheck?.repositoryId)}
         </div>
         {sharedDialogs}
       </>
@@ -645,10 +708,9 @@ export function App() {
     setSelectedId(id);
     setMobilePane('detail');
     window.clearTimeout(focusTimer.current);
-    focusTimer.current = window.setTimeout(
-      () => document.querySelector<HTMLElement>('#review-detail')?.focus(),
-      240,
-    );
+    focusTimer.current = window.setTimeout(() => {
+      if (!dialogOpen()) document.querySelector<HTMLElement>('#review-detail')?.focus();
+    }, 240);
   };
 
   return (
@@ -764,10 +826,10 @@ export function App() {
               }
             : {})}
         />
-        {checkDialog(replacingCheck?.repositoryId ?? localRepository?.id)}
         {bootstrap && localWorkItem && (
           <RepositoryLinkDialog
             open={repositoryDialogOpen}
+            workItemId={localWorkItem.id}
             workItemTitle={localWorkItem.title}
             repositories={bootstrap.repositories}
             onClose={() => setRepositoryDialogOpen(false)}

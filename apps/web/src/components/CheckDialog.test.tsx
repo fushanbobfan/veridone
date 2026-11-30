@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -48,6 +48,67 @@ const sent = (fetchMock: ReturnType<typeof stubFetch>, index: number) => {
   const [url, init] = fetchMock.mock.calls[index] as unknown as [string, RequestInit];
   return { url, body: JSON.parse(String(init.body)) as Record<string, unknown> };
 };
+
+describe('a check dialog that leaves before its answer', () => {
+  it('closes nothing when its approval lands after another dialog took its place', async () => {
+    const user = userEvent.setup();
+    stubFetch([
+      { status: 201, body: { check: { id: 'new-check' }, retired: { id: 'old-check' } } },
+    ]);
+    let refreshed = () => {};
+    const onAdded = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          refreshed = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    const { unmount } = render(
+      <CheckDialog
+        open
+        repositoryId="repo"
+        csrfToken="token"
+        replacing={old}
+        onClose={onClose}
+        onAdded={onAdded}
+      />,
+    );
+    await user.type(screen.getByLabelText('Why it changes'), 'It needs a setup step.');
+    await user.click(screen.getByRole('button', { name: 'Approve and retire the old' }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+
+    // The page shows another check dialog in its place, as it does for another check to replace.
+    unmount();
+    await act(async () => refreshed());
+
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('finishes the draft it keeps when it is closed and opened again before the approval lands', async () => {
+    const user = userEvent.setup();
+    stubFetch([{ status: 201, body: { check: { id: 'new-check' } } }]);
+    let refreshed = () => {};
+    const onAdded = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          refreshed = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    // A form for a new check keeps its draft while closed; closing a replacement clears the check it replaces.
+    const props = { repositoryId: 'repo', csrfToken: 'token', onClose, onAdded };
+    const { rerender } = render(<CheckDialog open {...props} />);
+    await user.click(screen.getByRole('button', { name: 'Approve definition' }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+
+    // The same form comes back with the draft it sent, so the approval's end closes it as it would have.
+    rerender(<CheckDialog open={false} {...props} />);
+    rerender(<CheckDialog open {...props} />);
+    await act(async () => refreshed());
+
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
 
 describe('replacing a check', () => {
   it('starts from the old definition and replaces it in one request', async () => {

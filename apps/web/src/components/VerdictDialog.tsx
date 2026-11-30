@@ -10,6 +10,7 @@ import {
 
 import { createVerdict, type VerdictExpectation } from '../api.js';
 import { useDialogFocus } from './useDialogFocus.js';
+import { useStillOpen } from './useStillOpen.js';
 
 export function VerdictDialog({
   open,
@@ -48,13 +49,17 @@ export function VerdictDialog({
   const [error, setError] = useState<string | null>(null);
 
   useDialogFocus(open, onClose, dialog, closeButton);
+  const stillOpen = useStillOpen(open, true);
 
   if (!open) return null;
   const accepting = decision === 'accepted';
   const rejecting = decision === 'rejected';
 
+  // Closing the dialog leaves the verdict to the service and the page to its refresh; a dialog opened since is left
+  // as it is.
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const shown = stillOpen();
     setSaving(true);
     setError(null);
     try {
@@ -67,23 +72,26 @@ export function VerdictDialog({
         overrideRequired ? overrideReason : null,
       );
     } catch (caught) {
+      if (!shown()) return;
       setError(caught instanceof Error ? caught.message : 'The verdict could not be recorded.');
       setSaving(false);
       return;
     }
-    setRecorded(true);
+    if (shown()) setRecorded(true);
     try {
       await onRecorded();
+      if (!shown()) return;
       setNote('');
       setOverrideReason('');
       setRecorded(false);
       onClose();
     } catch (caught) {
+      if (!shown()) return;
       setError(
         `The verdict is recorded. ${caught instanceof Error ? caught.message : 'The page could not refresh.'}`,
       );
     } finally {
-      setSaving(false);
+      if (shown()) setSaving(false);
     }
   };
 

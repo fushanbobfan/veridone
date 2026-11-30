@@ -3,6 +3,7 @@ import { CheckCircle2, X } from 'lucide-react';
 
 import { createCheck, replaceCheck, type CheckDto, type NewCheckInput } from '../api.js';
 import { useDialogFocus } from './useDialogFocus.js';
+import { useStillOpen } from './useStillOpen.js';
 
 export function CheckDialog({
   open,
@@ -49,11 +50,14 @@ export function CheckDialog({
   const [error, setError] = useState<string | null>(null);
 
   useDialogFocus(open, onClose, dialog, closeButton);
+  // The form keeps its draft while closed; another check to replace brings another form, which this one leaves alone.
+  const stillOpen = useStillOpen(open, false);
 
   if (!open) return null;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const shown = stillOpen();
     setSaving(true);
     setError(null);
     try {
@@ -96,11 +100,13 @@ export function CheckDialog({
       if (replacing) await replaceCheck(replacing, definition, reason.trim(), csrfToken);
       else await createCheck(definition, csrfToken);
       await onAdded();
-      onClose();
+      if (shown()) onClose();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'The check could not be approved.');
+      if (shown()) {
+        setError(caught instanceof Error ? caught.message : 'The check could not be approved.');
+      }
     } finally {
-      setSaving(false);
+      if (shown()) setSaving(false);
     }
   };
 
