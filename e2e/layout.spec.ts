@@ -1,11 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import type {
+  ApprovedRootDto,
   BootstrapDto,
   CheckDto,
   EvidenceDto,
   ReadinessDto,
   RepositoryDto,
+  VerdictDto,
   WorkItemDto,
 } from '../apps/web/src/api.js';
 
@@ -133,22 +135,35 @@ const readiness = (fields: Partial<ReadinessDto>): ReadinessDto => ({
   ...fields,
 });
 
+const projectsRoot: ApprovedRootDto = {
+  id: 'root',
+  path: 'D:/projects/a-rather-long-folder-name/with/several/levels/of/nesting/inside/it',
+  label: 'Projects',
+  createdAt: stamp,
+  status: 'pending',
+  missing: true,
+  removedAt: null,
+  removedReason: null,
+};
+
+const acceptedVerdict: VerdictDto = {
+  id: 'verdict',
+  workItemId: 'second',
+  decision: 'accepted',
+  note: 'Looks right.',
+  decidedAt: stamp,
+  snapshotFingerprint: 'an-earlier-state',
+  overrideReason: null,
+  sequence: 1,
+  previousVerdictId: null,
+  claimHash: null,
+};
+
 const workspace: BootstrapDto = {
   mode: 'local',
   csrfToken: 'stand-in',
   sourceIssues: [],
-  roots: [
-    {
-      id: 'root',
-      path: 'D:/projects/a-rather-long-folder-name/with/several/levels/of/nesting/inside/it',
-      label: 'Projects',
-      createdAt: stamp,
-      status: 'pending',
-      missing: true,
-      removedAt: null,
-      removedReason: null,
-    },
-  ],
+  roots: [projectsRoot],
   repositories: [
     repository('first-repository', 'feature/a-branch-name-long-enough-to-be-cut-short', [
       ' M apps/server/src/packet.ts',
@@ -181,20 +196,7 @@ const workspace: BootstrapDto = {
     check('second-unit', 'second-repository', 'Unit tests', 'test'),
   ],
   evidence: [evidence('unit-run', 'unit', 'failed'), evidence('secrets-run', 'secrets', 'passed')],
-  verdicts: [
-    {
-      id: 'verdict',
-      workItemId: 'second',
-      decision: 'accepted',
-      note: 'Looks right.',
-      decidedAt: stamp,
-      snapshotFingerprint: 'an-earlier-state',
-      overrideReason: null,
-      sequence: 1,
-      previousVerdictId: null,
-      claimHash: null,
-    },
-  ],
+  verdicts: [acceptedVerdict],
   signingKey: { keyId: 'stand-in' },
   readiness: {
     first: readiness({
@@ -218,13 +220,107 @@ const workspace: BootstrapDto = {
   },
 };
 
-// The explorer keeps a title with no break opportunity on one line in its Exports and Removed tabs, beside a note that
-// wraps; its checks run on titles with spaces.
-const spacedTitles: BootstrapDto = {
+// The explorer shows what a person or a folder name supplies: a root's label, a repository's folder name and branch, a
+// check's label, a contract restored from a backup, a work item's title, and the reasons for removals and retirements.
+// Some below have no break opportunity and are as long as the service takes them; others are one word, narrower than a
+// card's first line but wider than a name's share of it beside a long note.
+const unbroken = (seed: string, length: number) =>
+  seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
+const oneWord = 'repository_name_part_rep';
+const longRootLabel = unbroken('ProjectsFolder', 120);
+const longRepositoryName = unbroken('RepositoryFolder', 120);
+const removedTitle = unbroken('RemovedWorkItemTitle', 300);
+const removedAt = '2026-11-02T00:00:00.000Z';
+
+const explorerWorkspace: BootstrapDto = {
   ...workspace,
-  workItems: workspace.workItems.map((item) =>
-    item.id === 'second' ? { ...item, title: 'Second work item' } : item,
-  ),
+  sourceIssues: [
+    {
+      repositoryId: 'second-repository',
+      message: `VeriDone cannot read the repository ${longRepositoryName}. Its root ${longRootLabel} was removed. Put it back under Removed.`,
+    },
+  ],
+  roots: [
+    { ...projectsRoot, label: longRootLabel, onlyCovers: ['second-repository'] },
+    { ...projectsRoot, id: 'one-word-root', label: oneWord },
+  ],
+  repositories: [
+    {
+      ...repository('first-repository', 'feature/a-branch-name-long-enough-to-be-cut-short', []),
+      name: oneWord,
+    },
+    {
+      ...repository('second-repository', unbroken('FeatureBranch', 120), []),
+      name: longRepositoryName,
+    },
+  ],
+  removed: {
+    roots: [
+      {
+        ...projectsRoot,
+        id: 'removed-root',
+        label: unbroken('RemovedRootLabel', 120),
+        status: 'approved',
+        missing: false,
+        removedAt,
+        removedReason: unbroken('RootRemovalReason', 2000),
+      },
+    ],
+    repositories: [
+      {
+        ...repository('removed-repository', 'main', []),
+        name: unbroken('RemovedRepositoryFolder', 120),
+        removedAt,
+        removedReason: unbroken('RepositoryRemovalReason', 2000),
+      },
+    ],
+    workItems: [
+      {
+        ...workItem('removed', removedTitle, 'first-repository'),
+        removedAt,
+        removedReason: unbroken('WorkItemRemovalReason', 2000),
+      },
+      {
+        ...workItem('removed-word', oneWord, 'first-repository'),
+        removedAt,
+        removedReason: 'A duplicate of another run.',
+      },
+    ],
+  },
+  contracts: [
+    ...workspace.contracts,
+    {
+      id: 'restored',
+      version: unbroken('RestoredVersion', 60),
+      title: unbroken('RestoredContractTitle', 200),
+      criteria: [
+        { id: 'long', title: unbroken('CriterionTitleWithoutSpaces', 300), required: true },
+        { id: 'word', title: oneWord, required: false },
+        { id: 'wide-word', title: unbroken('criterion_name_part_', 40), required: true },
+      ],
+      createdAt: stamp,
+    },
+  ],
+  checks: [
+    ...workspace.checks,
+    check('long-label', 'first-repository', unbroken('UnitTestsOfTheServer', 200), 'test'),
+    check('one-word', 'first-repository', oneWord, 'static-analysis'),
+    {
+      ...check('retired', 'second-repository', 'Old secret scan', 'security'),
+      retiredAt: removedAt,
+      retiredReason: unbroken('RetirementReason', 2000),
+    },
+  ],
+  verdicts: [
+    ...workspace.verdicts,
+    ...['removed', 'removed-word'].map((workItemId, index) => ({
+      ...acceptedVerdict,
+      id: `verdict-${workItemId}`,
+      workItemId,
+      decision: 'rejected' as const,
+      sequence: index + 2,
+    })),
+  ],
 };
 
 async function openWorkspace(page: Page, width: number, height: number, body = workspace) {
@@ -236,6 +332,8 @@ async function openWorkspace(page: Page, width: number, height: number, body = w
   // The review takes focus 240 ms after it opens, and on a phone Chromium and WebKit scroll the page with it, so a press
   // before then can land where a button was.
   await expect(page.locator('#review-detail')).toBeFocused();
+  // Text is measured in the page's own fonts.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 /** What runs past the review's column, which ends where the review's padding begins, or past the window for the bar. */
@@ -395,7 +493,157 @@ for (const width of [
   });
 }
 
-/** Opens the workspace explorer and visits each of its tabs: each is drawn where it can be clicked, and none scrolls. */
+/**
+ * In the explorer: how far the dialog, its panel and the page scroll sideways, the words and boxes that run past their
+ * card (or past the panel, outside the cards), the words cut across two lines although the row they sit in has room for
+ * them, and the notes and tags placed against the rule. A row is a card's first line (a name and the note beside it), a
+ * criterion, a row of fields, a row of actions, the room beside a checkbox, or else the block that holds the word. A
+ * line may break after a hyphen, and a path may break anywhere.
+ */
+function measureExplorer() {
+  const dialog = document.querySelector('.explorer-dialog');
+  const panel = document.querySelector('.explorer-panel');
+  const scroller = document.scrollingElement;
+  if (!dialog || !panel || !scroller) return 'no explorer on the page';
+  const inside = (node: Element) => {
+    const box = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return {
+      left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+      right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+    };
+  };
+  const roomFor = (host: Element) => {
+    const choice = host.closest('.removal-repositories label');
+    const box = choice?.querySelector('input');
+    if (choice && box) {
+      const style = getComputedStyle(box);
+      const taken =
+        box.getBoundingClientRect().width +
+        parseFloat(style.marginLeft) +
+        parseFloat(style.marginRight) +
+        parseFloat(getComputedStyle(choice).columnGap);
+      const label = inside(choice);
+      return label.right - label.left - taken;
+    }
+    let row: Element =
+      host.closest('article > div:first-child, li, dl, .pin-actions, .export-links') ?? host;
+    while (getComputedStyle(row).display === 'inline' && row.parentElement) row = row.parentElement;
+    const room = inside(row);
+    return room.right - room.left;
+  };
+  const pastCard: string[] = [];
+  const cutWords: string[] = [];
+  const texts = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+    const host = text.parentElement;
+    if (!host || host.closest('.sr-only')) continue;
+    const edge = inside(host.closest('article') ?? panel);
+    const room = roomFor(host);
+    for (const match of (text.nodeValue ?? '').matchAll(/[^\s-]+-*/gu)) {
+      const range = document.createRange();
+      range.setStart(text, match.index);
+      range.setEnd(text, match.index + match[0].length);
+      const lines = [...range.getClientRects()].filter((line) => line.width > 0.5);
+      if (lines.length === 0) continue;
+      const word = match[0].length > 24 ? `${match[0].slice(0, 24)}…` : match[0];
+      if (lines.some((line) => line.right > edge.right + 0.5 || line.left < edge.left - 0.5))
+        pastCard.push(word);
+      const width = lines.reduce((sum, line) => sum + line.width, 0);
+      const drawnOn = new Set(lines.map((line) => Math.round(line.top))).size;
+      if (drawnOn > 1 && width < room - 0.5 && !host.closest('.tool-path')) cutWords.push(word);
+    }
+  }
+  for (const card of panel.querySelectorAll('article')) {
+    const edge = inside(card);
+    for (const node of card.querySelectorAll('button, input, textarea, a')) {
+      const box = node.getBoundingClientRect();
+      if (box.width > 0 && (box.right > edge.right + 0.5 || box.left < edge.left - 0.5))
+        pastCard.push(node.tagName.toLowerCase());
+    }
+  }
+
+  // A card's note sits beside its name when both fit whole on the line and under it when they do not; a criterion's tag
+  // sits beside it unless the criterion's longest word and the tag do not fit side by side. The sizes come from copies
+  // of the two parts laid out on their own, with the browser's own line breaking, so a rule that lets a word break
+  // anywhere does not shrink the size it is checked against.
+  const misplaced: string[] = [];
+  const natural = (node: Element, width: 'max-content' | 'min-content') => {
+    const copy = node.cloneNode(true) as HTMLElement;
+    Object.assign(copy.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      width,
+      maxWidth: 'none',
+      flex: 'none',
+      overflowWrap: 'normal',
+      wordBreak: 'normal',
+    });
+    node.parentElement?.append(copy);
+    const size = copy.getBoundingClientRect().width;
+    copy.remove();
+    return size;
+  };
+  const linesOf = (node: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((line) => line.width > 0.5);
+  };
+  const check = (row: Element, first: Element, second: Element, needed: number) => {
+    const room = inside(row);
+    const width = room.right - room.left;
+    if (Math.abs(needed - width) < 1) return;
+    const firstLines = linesOf(first);
+    const [start] = firstLines;
+    const end = firstLines.at(-1);
+    const [other] = linesOf(second);
+    if (!start || !end || !other) return;
+    const beside = other.top < start.bottom - 1 && other.bottom > start.top + 1;
+    const under = other.top >= end.bottom - 1;
+    if (needed < width ? !beside : !under)
+      misplaced.push(
+        `${(first.textContent ?? '').slice(0, 24)} ${needed < width ? 'beside' : 'under'}`,
+      );
+  };
+  for (const head of panel.querySelectorAll('article > div:first-child')) {
+    const name = head.querySelector(':scope > strong');
+    const note = head.querySelector(':scope > span');
+    if (!name || !note) continue;
+    const gap = parseFloat(getComputedStyle(head).columnGap);
+    check(head, name, note, natural(name, 'max-content') + gap + natural(note, 'max-content'));
+  }
+  for (const row of panel.querySelectorAll('li')) {
+    const criterion = row.querySelector(':scope > span');
+    const tag = row.querySelector(':scope > small');
+    if (!criterion || !tag) continue;
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    check(
+      row,
+      criterion,
+      tag,
+      natural(criterion, 'min-content') + gap + natural(tag, 'max-content'),
+    );
+  }
+  return {
+    dialogSideways: dialog.scrollWidth - dialog.clientWidth,
+    panelSideways: panel.scrollWidth - panel.clientWidth,
+    pageSideways: scroller.scrollWidth - scroller.clientWidth,
+    pastCard: [...new Set(pastCard)].slice(0, 5),
+    cutWords: [...new Set(cutWords)].slice(0, 5),
+    misplaced: misplaced.slice(0, 5),
+  };
+}
+
+const explorerFits = {
+  dialogSideways: 0,
+  panelSideways: 0,
+  pageSideways: 0,
+  pastCard: [],
+  cutWords: [],
+  misplaced: [],
+};
+
+/** Opens the workspace explorer and visits each of its tabs: each is drawn where it can be clicked, and fits. */
 async function everyExplorerTab(page: Page) {
   await page.getByRole('button', { name: 'View contract' }).click();
   const dialog = page.getByRole('dialog', { name: 'Inspect local review policy' });
@@ -423,29 +671,37 @@ async function everyExplorerTab(page: Page) {
     ).toEqual({ insideBar: true, insideWindow: true, onTop: true });
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
-    expect(
-      await page.evaluate(() => {
-        const box = document.querySelector('.explorer-dialog');
-        const panel = document.querySelector('.explorer-panel');
-        const scroller = document.scrollingElement;
-        if (!box || !panel || !scroller) return 'no explorer on the page';
-        return {
-          dialogSideways: box.scrollWidth - box.clientWidth,
-          panelSideways: panel.scrollWidth - panel.clientWidth,
-          pageSideways: scroller.scrollWidth - scroller.clientWidth,
-        };
-      }),
-      name,
-    ).toEqual({ dialogSideways: 0, panelSideways: 0, pageSideways: 0 });
+    expect(await page.evaluate(measureExplorer), name).toEqual(explorerFits);
   }
+  return dialog;
 }
 
-for (const width of [320, 360, 768]) {
+for (const width of [320, 360, 440, 480, 520, 560, 600, 768, 1024, 1920]) {
   test(`the workspace explorer fits ${width} px, every tab reachable where it is drawn`, async ({
     page,
   }) => {
-    await openWorkspace(page, width, 740, spacedTitles);
+    await openWorkspace(page, width, 740, explorerWorkspace);
     await everyExplorerTab(page);
+  });
+}
+
+for (const width of [360, 600, 1280]) {
+  test(`a removal and a put back in the workspace explorer fit ${width} px`, async ({ page }) => {
+    await page.route('**/api/v1/work-items/*/put-back', (route) => route.fulfill({ json: {} }));
+    await openWorkspace(page, width, 740, explorerWorkspace);
+    const dialog = await everyExplorerTab(page);
+
+    // The root's removal form lists the repository only it covers, by its folder name.
+    await dialog.getByRole('tab', { name: 'Roots', exact: true }).click();
+    await dialog.getByRole('button', { name: `Remove ${longRootLabel}` }).click();
+    await expect(dialog.getByRole('checkbox', { name: longRepositoryName })).toBeVisible();
+    expect(await page.evaluate(measureExplorer)).toEqual(explorerFits);
+    await dialog.getByRole('button', { name: 'Keep it' }).click();
+
+    await dialog.getByRole('tab', { name: 'Removed', exact: true }).click();
+    await dialog.getByRole('button', { name: `Put back ${removedTitle}` }).click();
+    await expect(dialog.getByText(`${removedTitle} is back.`)).toBeVisible();
+    expect(await page.evaluate(measureExplorer)).toEqual(explorerFits);
   });
 }
 
@@ -517,7 +773,7 @@ for (const width of [320, 360]) {
     page,
   }) => {
     await page.clock.install();
-    await openWorkspace(page, width, 740, spacedTitles);
+    await openWorkspace(page, width, 740, explorerWorkspace);
     await stopService(page);
     await everyExplorerTab(page);
     await expect(page.getByText('Changes wait until the service answers.')).toBeVisible();
