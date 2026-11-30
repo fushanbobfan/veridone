@@ -296,10 +296,7 @@ function fakeService(
       const end = runs.get(cancel[1]);
       cancels.push(cancel[1]);
       if (!end) {
-        return json(
-          { error: 'check_run_not_active', message: 'The check is no longer running.' },
-          404,
-        );
+        return json({ error: 'check_run_not_active', message: 'The check is not running.' }, 404);
       }
       end();
       return json({ cancelled: true }, 202);

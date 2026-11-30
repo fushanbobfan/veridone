@@ -776,7 +776,7 @@ export function createApp(options: AppOptions): Hono {
     if (!checkExecutionManager.cancel(context.req.param('id'))) {
       // The page shows the message, as when a cancel reaches a check that has just ended.
       return context.json(
-        { error: 'check_run_not_active', message: 'The check is no longer running.' },
+        { error: 'check_run_not_active', message: 'The check is not running.' },
         404,
       );
     }

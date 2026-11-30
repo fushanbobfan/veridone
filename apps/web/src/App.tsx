@@ -668,7 +668,7 @@ export function App() {
           );
         }
       }
-      // No check is left to wait for, so the reload after them, slow on a large workspace, offers nothing to cancel.
+      // No check is left to wait for, so the reload after them offers nothing to cancel.
       setActiveRunId(null);
       await reloadWorkspace();
       if (refusals.length > 0) setActionError(refusals.join(' '));

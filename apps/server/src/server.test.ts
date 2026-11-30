@@ -100,7 +100,7 @@ describe('local API security and persistence', () => {
     });
   });
 
-  it('says in words that a check it is asked to cancel is no longer running', async () => {
+  it('says in words that a check it is asked to cancel is not running', async () => {
     const { app, csrfToken } = await fixture();
     const response = await app.request('http://127.0.0.1:4317/api/v1/check-runs/ended/cancel', {
       method: 'POST',
@@ -115,7 +115,7 @@ describe('local API security and persistence', () => {
     // The page shows the message as it comes, as when Cancel check reaches a check that has just ended.
     await expect(response.json()).resolves.toEqual({
       error: 'check_run_not_active',
-      message: 'The check is no longer running.',
+      message: 'The check is not running.',
     });
   });
 
