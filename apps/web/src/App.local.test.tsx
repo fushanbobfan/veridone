@@ -199,6 +199,7 @@ function fakeService(
   };
 
   let loseNextVerdictAnswer = false;
+  let dropNextVerdict = false;
   const record = (
     workItemId: ItemId,
     decision: VerdictDto['decision'],
@@ -236,6 +237,11 @@ function fakeService(
       if (action?.[2] === 'remove') {
         removed.add(workItemId);
         return json({ workItem: { id: workItemId } });
+      }
+      if (dropNextVerdict) {
+        dropNextVerdict = false;
+        // What Vite's proxy answers while the service is down: the verdict never reaches it.
+        return new Response('', { status: 502 });
       }
       const { id, decision, note } = JSON.parse(String(init.body)) as Pick<
         VerdictDto,
@@ -292,6 +298,10 @@ function fakeService(
     /** Records the next verdict, and its answer never reaches the page. */
     loseNextVerdictAnswer: () => {
       loseNextVerdictAnswer = true;
+    },
+    /** The next verdict never reaches the service, and nothing is recorded. */
+    dropNextVerdict: () => {
+      dropNextVerdict = true;
     },
     /** The verdicts recorded so far. */
     recorded: () => verdicts,
@@ -572,6 +582,35 @@ describe('a verdict whose answer never reached the page', () => {
       ),
     ).toBeTruthy();
     expect(service.recorded()).toHaveLength(1);
+  });
+
+  it('says what changed when a verdict that never reached the service meets one from another window', async () => {
+    const service = fakeService();
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const dialog = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(dialog).getByLabelText('Decision note'), 'Reviewed the change.');
+    service.dropNextVerdict();
+    await user.click(within(dialog).getByRole('button', { name: 'Record acceptance' }));
+    expect(await within(dialog).findByText('The local service did not answer.')).toBeTruthy();
+    service.recordElsewhere('rejected');
+
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(
+      await within(dialog).findByText(
+        'Another verdict was recorded after this dialog opened. Close this dialog and review the current state before deciding.',
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText('The local service did not answer.')).toBeNull();
+    expect(service.recorded().map((verdict) => verdict.note)).toEqual([
+      'Recorded from another window.',
+    ]);
   });
 });
 

@@ -150,6 +150,141 @@ describe('verdict dialog', () => {
     ).toBe(true);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it('says what changed once the page reports a change after a send that recorded nothing', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 502 })),
+    );
+    const props = {
+      open: true,
+      workItemId: 'work-b',
+      subject,
+      expected,
+      decision: 'rejected' as const,
+      csrfToken: 'token',
+      onClose: () => undefined,
+      onRecorded: async () => undefined,
+    };
+    const { rerender } = render(<VerdictDialog {...props} />);
+    await user.type(screen.getByLabelText('Decision note'), 'Not this way.');
+    await user.click(screen.getByRole('button', { name: 'Record rejection' }));
+    expect(await screen.findByText('The local service did not answer.')).toBeTruthy();
+
+    // The request never reached the service, and the page's next refresh shows a verdict recorded from another window.
+    rerender(
+      <VerdictDialog
+        {...props}
+        changedSinceOpened="Another verdict was recorded after this dialog opened."
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'Another verdict was recorded after this dialog opened. Close this dialog and review the current state before deciding.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('The local service did not answer.')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Record rejection' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it('keeps saying its verdict is recorded over a change the page reports', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ verdict: {} }), { status: 201 })),
+    );
+    const props = {
+      open: true,
+      workItemId: 'work-b',
+      subject,
+      expected,
+      decision: 'accepted' as const,
+      csrfToken: 'token',
+      onClose: () => undefined,
+      onRecorded: async () => {
+        throw new Error('The local service did not answer.');
+      },
+    };
+    const { rerender } = render(<VerdictDialog {...props} />);
+    await user.type(screen.getByLabelText('Decision note'), 'Reviewed the change.');
+    await user.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    expect(
+      await screen.findByText('The verdict is recorded. The local service did not answer.'),
+    ).toBeTruthy();
+
+    rerender(
+      <VerdictDialog
+        {...props}
+        changedSinceOpened="Another verdict was recorded after this dialog opened."
+      />,
+    );
+
+    expect(
+      screen.getByText('The verdict is recorded. The local service did not answer.'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Close this dialog and review/u)).toBeNull();
+  });
+
+  it("leaves a change to the service's answer while its send is on the way", async () => {
+    const user = userEvent.setup();
+    let answer = (_response: Response) => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    );
+    const props = {
+      open: true,
+      workItemId: 'work-b',
+      subject,
+      expected,
+      decision: 'rejected' as const,
+      csrfToken: 'token',
+      onClose: () => undefined,
+      onRecorded: async () => undefined,
+    };
+    const { rerender } = render(<VerdictDialog {...props} />);
+    await user.type(screen.getByLabelText('Decision note'), 'Not this way.');
+    await user.click(screen.getByRole('button', { name: 'Record rejection' }));
+
+    // The page's refresh shows a verdict from another window while the request is on its way.
+    rerender(
+      <VerdictDialog
+        {...props}
+        changedSinceOpened="Another verdict was recorded after this dialog opened."
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Recording…' })).toBeTruthy();
+    expect(screen.queryByText(/Close this dialog and review/u)).toBeNull();
+
+    // The service refuses it for that verdict, and the dialog then says what changed.
+    await act(async () =>
+      answer(
+        new Response(
+          JSON.stringify({
+            error: 'verdict_conflict',
+            reason: 'verdict-changed',
+            message:
+              'Another verdict was recorded for this work item after this one was opened. Review it and decide again.',
+          }),
+          { status: 409 },
+        ),
+      ),
+    );
+    expect(
+      screen.getByText(
+        'Another verdict was recorded after this dialog opened. Close this dialog and review the current state before deciding.',
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe('a verdict whose answer is lost', () => {
