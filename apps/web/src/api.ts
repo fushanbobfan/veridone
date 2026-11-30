@@ -439,15 +439,21 @@ export async function cancelCheck(runId: string, csrfToken: string): Promise<voi
   await mutate(`/api/v1/check-runs/${runId}/cancel`, csrfToken, {});
 }
 
+/**
+ * Records a verdict under the id its dialog chose. The same id sent again is answered with the verdict already recorded,
+ * so a verdict whose first answer never arrived is recorded once.
+ */
 export async function createVerdict(
   workItemId: string,
   decision: 'accepted' | 'changes-requested' | 'rejected',
   note: string,
   csrfToken: string,
   expected: VerdictExpectation,
-  overrideReason: string | null = null,
+  overrideReason: string | null,
+  id: string,
 ): Promise<void> {
   await mutate(`/api/v1/work-items/${workItemId}/verdicts`, csrfToken, {
+    id,
     decision,
     note,
     overrideReason,

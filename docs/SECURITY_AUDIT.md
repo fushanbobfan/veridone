@@ -19,14 +19,14 @@ This review followed the local JavaScript/TypeScript and React security specific
 
 ### VDS-002 — Medium — workspace body limit trusted a request header
 
-- **Location:** `apps/server/src/app.ts:414-444`
+- **Location:** `apps/server/src/app.ts:416-446`
 - **Evidence:** the import route uses Hono's streaming `bodyLimit` middleware before JSON parsing, at the 500 MB limit export also applies.
 - **Impact before fix:** a chunked request without `Content-Length` could force an unexpectedly large allocation.
 - **Fix:** enforce the limit for declared and streamed body sizes and return 413 before schema/import work.
 
 ### VDS-003 — Medium — app shell lacked an enforceable CSP baseline
 
-- **Location:** `apps/web/index.html:5-8`, `apps/web/public/_headers:1-6`, `apps/server/src/app.ts:119-132`
+- **Location:** `apps/web/index.html:5-8`, `apps/web/public/_headers:1-6`, `apps/server/src/app.ts:121-134`
 - **Evidence:** the static shell has an early CSP meta policy, supported edge hosts receive CSP/clickjacking/nosniff/privacy headers, and the API uses Hono secure headers. Script policy is self-only with no `unsafe-inline` or `unsafe-eval`. The meta policy permits Vite's development style elements and inline Motion styles; production edge headers narrow style elements back to self-only assets.
 - **Impact before fix:** an unrelated rendering mistake would have had less browser defense in depth.
 - **Fix:** add static and response-header policies while explicitly disabling HSTS for loopback HTTP.
@@ -47,7 +47,7 @@ This review followed the local JavaScript/TypeScript and React security specific
 
 ## Verified controls
 
-- Origin allowlist and per-process anti-CSRF token: `apps/server/src/app.ts:288-322`.
+- Origin allowlist and per-process anti-CSRF token: `apps/server/src/app.ts:290-324`.
 - Canonical approved-root and symlink boundary: `packages/adapters/src/path-boundary.ts:22-53`.
 - Direct spawn with `shell: false`: `packages/adapters/src/process.ts:83-91`.
 - Minimal check environment, redaction, tool version, exit code, and before/after mutation classification: `apps/server/src/check-runner.ts:25-39`, `apps/server/src/check-runner.ts:74-287`.

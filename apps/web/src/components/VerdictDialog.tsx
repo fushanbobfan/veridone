@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { createVerdict, type VerdictExpectation } from '../api.js';
+import { createVerdict, type VerdictDto, type VerdictExpectation } from '../api.js';
 import { useDialogFocus } from './useDialogFocus.js';
 import { useStillOpen } from './useStillOpen.js';
 
@@ -18,6 +18,8 @@ export function VerdictDialog({
   subject,
   expected,
   changedSinceOpened = null,
+  removedSinceOpened = false,
+  verdictsOnRecord = [],
   decision,
   overrideRequired = false,
   csrfToken,
@@ -31,6 +33,10 @@ export function VerdictDialog({
   expected: VerdictExpectation;
   /** Set when the workspace has moved on since the dialog opened. */
   changedSinceOpened?: string | null;
+  /** Set when the work item has left the workspace since the dialog opened. */
+  removedSinceOpened?: boolean;
+  /** The verdicts the page shows for this work item now. */
+  verdictsOnRecord?: ReadonlyArray<Pick<VerdictDto, 'id' | 'note' | 'overrideReason'>>;
   decision: 'accepted' | 'changes-requested' | 'rejected';
   overrideRequired?: boolean;
   csrfToken: string;
@@ -47,6 +53,8 @@ export function VerdictDialog({
   // verdict is sent, a change the page reports may be that verdict, so the service's answer decides.
   const [recorded, setRecorded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The id this verdict carries each time it is sent, so the service records it once even when an answer is lost.
+  const [verdictId] = useState(() => crypto.randomUUID());
 
   useDialogFocus(open, onClose, dialog, closeButton);
   const stillOpen = useStillOpen(open, true);
@@ -54,6 +62,16 @@ export function VerdictDialog({
   if (!open) return null;
   const accepting = decision === 'accepted';
   const rejecting = decision === 'rejected';
+  // The page shows this dialog's own verdict, as after an answer that never arrived or one that has not arrived yet:
+  // the verdict is recorded, whatever its request still says, with what was sent then, also once another follows it.
+  const onRecord = verdictsOnRecord.find((verdict) => verdict.id === verdictId) ?? null;
+  const ownOnRecord = onRecord !== null;
+  // A reason is kept only with an acceptance whose gates were open; with none on record, the one typed here changes
+  // nothing.
+  const editedSinceSent =
+    onRecord !== null &&
+    (onRecord.note !== note ||
+      (onRecord.overrideReason !== null && onRecord.overrideReason !== overrideReason));
 
   // Closing the dialog leaves the verdict to the service and the page to its refresh; a dialog opened since is left
   // as it is.
@@ -70,6 +88,7 @@ export function VerdictDialog({
         csrfToken,
         expected,
         overrideRequired ? overrideReason : null,
+        verdictId,
       );
     } catch (caught) {
       if (!shown()) return;
@@ -186,7 +205,16 @@ export function VerdictDialog({
             </label>
           )}
           <div className="dialog-message" aria-live="polite">
-            {error ? (
+            {ownOnRecord ? (
+              <span className="success-message">
+                {editedSinceSent
+                  ? 'The verdict is recorded as it was sent, before your later edits.'
+                  : 'The verdict is recorded.'}{' '}
+                {removedSinceOpened
+                  ? 'This work item was removed after this dialog opened; you can find it under Removed.'
+                  : 'Close this dialog to see it in the review.'}
+              </span>
+            ) : error ? (
               <span className="error-message">{error}</span>
             ) : (
               changedSinceOpened &&
@@ -205,14 +233,14 @@ export function VerdictDialog({
             <button
               className="primary-action"
               type="submit"
-              disabled={saving || recorded || Boolean(changedSinceOpened)}
+              disabled={saving || recorded || ownOnRecord || Boolean(changedSinceOpened)}
             >
               {accepting ? (
                 <Check aria-hidden="true" size={15} />
               ) : (
                 <MessageSquareWarning aria-hidden="true" size={15} />
               )}
-              {saving
+              {saving && !ownOnRecord
                 ? 'Recording…'
                 : overrideRequired
                   ? 'Record override acceptance'

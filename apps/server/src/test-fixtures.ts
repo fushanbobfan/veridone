@@ -141,12 +141,13 @@ export async function boundWorkspace(
   const decide = async <T = unknown>(
     decision: string,
     note: string,
-    extra: { overrideReason?: string; expected?: VerdictExpectation } = {},
+    extra: { overrideReason?: string; expected?: VerdictExpectation; id?: string } = {},
   ) =>
     post<T>(`/api/v1/work-items/${workItemId}/verdicts`, {
       decision,
       note,
       ...(extra.overrideReason ? { overrideReason: extra.overrideReason } : {}),
+      ...(extra.id ? { id: extra.id } : {}),
       expected: extra.expected ?? (await expectedState()),
     });
 

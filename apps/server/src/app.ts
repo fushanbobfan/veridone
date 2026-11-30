@@ -75,6 +75,8 @@ const runCheckRequestSchema = z.object({
   runId: z.string().uuid().optional(),
 });
 const verdictRequestSchema = z.object({
+  // The id the page gave this verdict when its dialog opened; sent again, it names the verdict already recorded.
+  id: z.string().uuid().optional(),
   decision: z.enum(['accepted', 'changes-requested', 'rejected']),
   note: z.string().max(10_000).default(''),
   overrideReason: z.string().min(1).max(2_000).nullable().default(null),
@@ -796,6 +798,24 @@ export function createApp(options: AppOptions): Hono {
     // The decision binds to the repository state captured at decision time. A repository that cannot be read
     // stops no decision: the verdict binds to the last state known, and a plain acceptance stays refused.
     const { repository, issue } = await captureOrExplain(known);
+    // A verdict sent again under the id of one already recorded is that verdict, whose first answer may never have
+    // reached the page; the state it expected has moved on by its own record, so it is answered before that check.
+    const sent = {
+      workItemId,
+      decision: request.decision,
+      note: request.note,
+      overrideReason: request.overrideReason,
+    };
+    const sentBefore = request.id ? options.database.verdictSentBefore(request.id, sent) : null;
+    if (sentBefore) {
+      return context.json(
+        {
+          verdict: sentBefore,
+          readiness: acceptanceReadiness(options.database, workItemId, { repositoryIssue: issue }),
+        },
+        200,
+      );
+    }
     // A changed state is the reason to report, ahead of any gate it may have reopened.
     options.database.assertVerdictExpectation(workItemId, request.expected);
     const readiness = acceptanceReadiness(options.database, workItemId, { repositoryIssue: issue });
@@ -813,6 +833,7 @@ export function createApp(options: AppOptions): Hono {
     }
     const verdict = options.database.recordVerdict(
       {
+        ...(request.id ? { id: request.id } : {}),
         workItemId,
         decision: request.decision,
         note: request.note,
@@ -824,6 +845,7 @@ export function createApp(options: AppOptions): Hono {
           request.decision === 'accepted' && !readiness.ready ? request.overrideReason : null,
       },
       request.expected,
+      sent,
     );
     return context.json({ verdict, readiness }, 201);
   });

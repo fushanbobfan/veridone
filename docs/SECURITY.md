@@ -92,7 +92,7 @@ Packets are signed with an Ed25519 key that the workspace creates on first use a
 
 **Threat:** the repository, the claim, or the verdict history changes between the moment a reviewer opens a verdict and the moment it is recorded.
 
-**Control:** the verdict request carries the fingerprint, claim hash, and latest verdict the reviewer saw. The server captures the repository again and records the verdict in one immediate transaction only if all three still match; otherwise it answers 409. A receipt cannot change the claim of a work item that already has a verdict.
+**Control:** the verdict request carries the fingerprint, claim hash, and latest verdict the reviewer saw. The server captures the repository again and records the verdict in one immediate transaction only if all three still match; otherwise it answers 409. A verdict sent again under the id of one already recorded is answered with that record before the comparison, since its own record moved the state on; the same id with another work item, decision, or note, or with another override reason where the recorded verdict kept one, is refused. A verdict sent again once its work item is removed is refused as removed, as every verdict for a removed work item is. A receipt cannot change the claim of a work item that already has a verdict.
 
 When the repository cannot be read at decision time, there is no current state to compare or bind to. The verdict still compares the fingerprint, claim, and latest verdict the reviewer saw with those on record, and binds to the last state captured. A plain acceptance is refused; a rejection, a change request, and an acceptance with an override reason record.
 
