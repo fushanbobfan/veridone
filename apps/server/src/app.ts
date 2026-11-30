@@ -774,7 +774,11 @@ export function createApp(options: AppOptions): Hono {
 
   app.post('/api/v1/check-runs/:id/cancel', (context) => {
     if (!checkExecutionManager.cancel(context.req.param('id'))) {
-      return context.json({ error: 'check_run_not_active' }, 404);
+      // The page shows the message, as when a cancel reaches a check that has just ended.
+      return context.json(
+        { error: 'check_run_not_active', message: 'The check is no longer running.' },
+        404,
+      );
     }
     return context.json({ cancelled: true }, 202);
   });

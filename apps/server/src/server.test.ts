@@ -100,6 +100,25 @@ describe('local API security and persistence', () => {
     });
   });
 
+  it('says in words that a check it is asked to cancel is no longer running', async () => {
+    const { app, csrfToken } = await fixture();
+    const response = await app.request('http://127.0.0.1:4317/api/v1/check-runs/ended/cancel', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-VeriDone-CSRF': csrfToken,
+        Origin: 'http://127.0.0.1:4173',
+      },
+      body: '{}',
+    });
+    expect(response.status).toBe(404);
+    // The page shows the message as it comes, as when Cancel check reaches a check that has just ended.
+    await expect(response.json()).resolves.toEqual({
+      error: 'check_run_not_active',
+      message: 'The check is no longer running.',
+    });
+  });
+
   it('persists an approved root and returns it from bootstrap', async () => {
     const { app, directory, csrfToken } = await fixture();
     const created = await app.request('http://127.0.0.1:4317/api/v1/roots', {
