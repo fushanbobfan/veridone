@@ -5,7 +5,7 @@
 - Windows 10/11, current macOS, or a maintained Linux distribution.
 - Node.js 22.18 or a later 22.x, 24.11 or a later 24.x, or 26 or later.
 - Git 2.32 or newer, on an absolute `PATH` entry or named by `VERIDONE_GIT`.
-- pnpm 11.9.0. Corepack can activate it with `corepack prepare pnpm@11.9.0 --activate`. Node.js 26 ships without Corepack; install it there first with `npm install --global corepack`.
+- pnpm 11.9.0. Corepack can activate it with `corepack prepare pnpm@11.9.0 --activate`. Node.js 26 ships without Corepack. Install it there first, as [Corepack's README](https://github.com/nodejs/corepack#manual-installs) says: remove a global Yarn or pnpm with `npm uninstall --global yarn pnpm`, then run `npm install --global corepack`.
 
 `better-sqlite3` ships prebuilt binaries for common platforms. A platform without a matching binary also needs the native build toolchain required by Node-API packages.
 
