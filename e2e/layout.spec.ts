@@ -1,4 +1,8 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { expect, test, type Locator, type Page, type PlaywrightWorkerArgs } from '@playwright/test';
 
 import type {
   ApprovedRootDto,
@@ -45,6 +49,10 @@ const removedTitle = unbroken('RemovedWorkItemTitle', 300);
 const secondRepositoryIssue = `VeriDone cannot read the repository ${longRepositoryName}. ${unbroken('GitCouldNotStart', 120)} Until it can, you can still reject its work items, request changes, or accept with an override reason.`;
 const removedAt = '2026-11-02T00:00:00.000Z';
 
+// A repository's state as the service names it: 64 hex digits, which a card shows as 12 and an ellipsis, one word with
+// no break opportunity.
+const fingerprintOf = (id: string) => createHash('sha256').update(id).digest('hex');
+
 const repository = (id: string, branch: string, statusEntries: string[]): RepositoryDto => ({
   id,
   path: `D:/projects/a-rather-long-folder-name/${id}`,
@@ -62,7 +70,7 @@ const repository = (id: string, branch: string, statusEntries: string[]): Reposi
       binaryFiles: 0,
       untrackedFiles: 0,
     },
-    fingerprint: `${id}-state`,
+    fingerprint: fingerprintOf(id),
     contractVersion: 'default-v1',
     checkDefinitionVersion: 'stand-in',
     capturedAt: stamp,
@@ -81,7 +89,7 @@ const workItem = (id: string, title: string, repositoryId: string): WorkItemDto 
   claim: 'The task is complete, and every test that goes with it passes on a clean checkout.',
   sourceLabel: 'Example agent',
   updatedAt: stamp,
-  snapshotFingerprint: `${repositoryId}-state`,
+  snapshotFingerprint: fingerprintOf(repositoryId),
   humanVerdict: null,
   claimHash: 'stand-in',
   removedAt: null,
@@ -119,7 +127,7 @@ const evidence = (id: string, checkId: string, result: string): EvidenceDto => (
   label: checkId,
   result,
   repositoryId: 'first-repository',
-  snapshotFingerprint: 'first-repository-state',
+  snapshotFingerprint: fingerprintOf('first-repository'),
   head: 'c0ffee1234567890c0ffee1234567890c0ffee12',
   contractVersion: 'default-v1',
   checkDefinitionVersion: 'stand-in',
@@ -166,7 +174,7 @@ const acceptedVerdict: VerdictDto = {
   decision: 'accepted',
   note: 'Looks right.',
   decidedAt: stamp,
-  snapshotFingerprint: 'an-earlier-state',
+  snapshotFingerprint: fingerprintOf('an-earlier-state'),
   overrideReason: null,
   sequence: 1,
   previousVerdictId: null,
@@ -824,6 +832,132 @@ function measureExplorer() {
       natural(criterion, 'min-content') + gap + natural(tag, 'max-content'),
     );
   }
+
+  // A card's fields share a line in order while their narrowest widths and the gaps between them fit, a wide field
+  // takes a line of its own, and the fields on a line share it equally, none narrower than its narrowest width. The
+  // narrowest widths come from copies of each field laid out without the row's layout rules. Each field starts the gap
+  // after the one before it on its line, and each line starts the gap below the line above.
+  for (const row of panel.querySelectorAll('dl')) {
+    const room = inside(row);
+    const width = room.right - room.left;
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    const rowGap = parseFloat(getComputedStyle(row).rowGap);
+    const fields = [...row.children].map((field) => {
+      const copy = field.cloneNode(true) as HTMLElement;
+      Object.assign(copy.style, {
+        position: 'absolute',
+        visibility: 'hidden',
+        width: 'min-content',
+        minWidth: '0',
+        maxWidth: 'none',
+        flex: 'none',
+      });
+      row.append(copy);
+      const narrowest = copy.getBoundingClientRect().width;
+      copy.remove();
+      const box = field.getBoundingClientRect();
+      return {
+        name: field.querySelector('dt')?.textContent ?? '',
+        wide: field.classList.contains('wide'),
+        narrowest,
+        top: Math.round(box.top),
+        left: box.left - room.left,
+        width: box.width,
+        rawTop: box.top,
+        bottom: box.bottom,
+      };
+    });
+    const pack = (capacity: number) => {
+      const packed: number[][] = [];
+      let open: number[] | null = null;
+      let used = 0;
+      for (const [index, field] of fields.entries()) {
+        if (field.wide) {
+          packed.push([index]);
+          open = null;
+        } else if (open && used + gap + field.narrowest <= capacity) {
+          open.push(index);
+          used += gap + field.narrowest;
+        } else {
+          open = [index];
+          packed.push(open);
+          used = field.narrowest;
+        }
+      }
+      return packed;
+    };
+    const lines = pack(width);
+    // Within half a pixel of the row's width either placement is right: the sizes read here may differ from the
+    // browser's own by a fraction of a pixel.
+    if (JSON.stringify(pack(width - 0.5)) !== JSON.stringify(pack(width + 0.5))) continue;
+    const shares = new Map<number, number>();
+    for (const members of lines) {
+      let free = width - gap * (members.length - 1);
+      let sharing = members;
+      while (sharing.length > 0) {
+        const share = free / sharing.length;
+        const held = sharing.filter((index) => (fields[index]?.narrowest ?? 0) > share);
+        if (held.length === 0) {
+          for (const index of sharing) shares.set(index, share);
+          break;
+        }
+        for (const index of held) {
+          const narrowest = fields[index]?.narrowest ?? 0;
+          shares.set(index, narrowest);
+          free -= narrowest;
+        }
+        sharing = sharing.filter((index) => !held.includes(index));
+      }
+    }
+    const drawn = new Map<number, number[]>();
+    for (const [index, field] of fields.entries())
+      drawn.set(field.top, [...(drawn.get(field.top) ?? []), index]);
+    const drawnLines = [...drawn.entries()].sort(([a], [b]) => a - b).map(([, members]) => members);
+    const card = (row.closest('article')?.querySelector('strong')?.textContent ?? '').slice(0, 24);
+    if (JSON.stringify(drawnLines) !== JSON.stringify(lines))
+      misplaced.push(`${card} fields on lines ${JSON.stringify(drawnLines)}`);
+    for (const [index, field] of fields.entries()) {
+      const share = shares.get(index) ?? 0;
+      if (Math.abs(field.width - share) > 1)
+        misplaced.push(
+          `${card} ${field.name} ${Math.round(field.width)} px wide in a share of ${Math.round(share)}`,
+        );
+    }
+    // The first line starts at the row's top and the last ends at its bottom.
+    const frame = row.getBoundingClientRect();
+    const frameStyle = getComputedStyle(row);
+    const contentTop =
+      frame.top + parseFloat(frameStyle.borderTopWidth) + parseFloat(frameStyle.paddingTop);
+    const contentBottom =
+      frame.bottom -
+      parseFloat(frameStyle.borderBottomWidth) -
+      parseFloat(frameStyle.paddingBottom);
+    let above: number | null = null;
+    for (const members of drawnLines) {
+      let start = 0;
+      for (const index of members) {
+        const field = fields[index];
+        if (!field) continue;
+        if (Math.abs(field.left - start) > 1)
+          misplaced.push(
+            `${card} ${field.name} starts at ${Math.round(field.left)} px where the rule puts ${Math.round(start)}`,
+          );
+        start = field.left + field.width + gap;
+      }
+      const top = Math.min(...members.map((index) => fields[index]?.rawTop ?? 0));
+      if (above === null && Math.abs(top - contentTop) > 1)
+        misplaced.push(
+          `${card} its first line of fields ${Math.round(top - contentTop)} px off the top`,
+        );
+      if (above !== null && Math.abs(top - above - rowGap) > 1)
+        misplaced.push(`${card} a line of fields ${Math.round(top - above)} px below the last`);
+      above = Math.max(...members.map((index) => fields[index]?.bottom ?? 0));
+    }
+    if (above !== null && Math.abs(contentBottom - above) > 1)
+      misplaced.push(
+        `${card} its last line of fields ${Math.round(contentBottom - above)} px off the bottom`,
+      );
+  }
   return {
     dialogSideways: dialog.scrollWidth - dialog.clientWidth,
     panelSideways: panel.scrollWidth - panel.clientWidth,
@@ -902,6 +1036,99 @@ for (const width of [360, 600, 1280]) {
     await dialog.getByRole('button', { name: `Put back ${removedTitle}` }).click();
     await expect(dialog.getByText(`${removedTitle} is back.`)).toBeVisible();
     expect(await page.evaluate(measureExplorer)).toEqual(explorerFits);
+  });
+}
+
+/** In the page: how wide an 8 px line is drawn against the same line at `size` px; 1 under that minimum font size. */
+function eightAgainst(size: number) {
+  const drawn = (pixels: number) => {
+    const line = document.createElement('span');
+    Object.assign(line.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      font: `${pixels}px sans-serif`,
+    });
+    line.textContent = 'MMMMMMMMMM';
+    document.body.append(line);
+    const width = line.getBoundingClientRect().width;
+    line.remove();
+    return width;
+  };
+  return drawn(8) / drawn(size);
+}
+
+/**
+ * A page in a browser of the project's kind that draws no text smaller than `size` px, as a person can set in
+ * Firefox's and Chrome's font settings. Firefox takes the setting at launch. Chromium reads it from a profile, and only
+ * its full build does, which Playwright runs as channel "chromium".
+ */
+async function pageAtMinimumFont(
+  playwright: PlaywrightWorkerArgs['playwright'],
+  browserName: string,
+  baseURL: string | undefined,
+  profile: string,
+  size: number,
+) {
+  const site = baseURL === undefined ? {} : { baseURL };
+  if (browserName === 'firefox') {
+    const browser = await playwright.firefox.launch({
+      firefoxUserPrefs: { 'font.minimum-size.x-western': size },
+    });
+    try {
+      return { page: await browser.newPage(site), close: () => browser.close() };
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
+  await mkdir(path.join(profile, 'Default'), { recursive: true });
+  await writeFile(
+    path.join(profile, 'Default', 'Preferences'),
+    JSON.stringify({ webkit: { webprefs: { minimum_font_size: size } } }),
+  );
+  const context = await playwright.chromium.launchPersistentContext(profile, {
+    channel: 'chromium',
+    ...site,
+  });
+  try {
+    return { page: context.pages()[0] ?? (await context.newPage()), close: () => context.close() };
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
+}
+
+// With a minimum font size no text is drawn smaller: the explorer's 8 px and 9 px field labels and values take two or
+// three times their room. WebKit has no such setting here.
+for (const [size, widths] of [
+  [16, [320, 360, 390, 414, 440, 480, 600, 1280]],
+  [24, [320, 414, 600]],
+] as const) {
+  test.describe(`at a ${size} px minimum font size`, () => {
+    test.skip(({ browserName }) => browserName === 'webkit', 'WebKit takes no minimum font size.');
+
+    for (const width of widths) {
+      test(`the workspace explorer fits ${width} px`, async ({
+        playwright,
+        browserName,
+        baseURL,
+      }, testInfo) => {
+        const { page, close } = await pageAtMinimumFont(
+          playwright,
+          browserName,
+          baseURL,
+          testInfo.outputPath('profile'),
+          size,
+        );
+        try {
+          await openWorkspace(page, width, 740, explorerWorkspace);
+          expect(await page.evaluate(eightAgainst, size)).toBeCloseTo(1, 2);
+          await everyExplorerTab(page);
+        } finally {
+          await close();
+        }
+      });
+    }
   });
 }
 

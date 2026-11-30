@@ -1749,11 +1749,18 @@ h1[tabindex='-1']:focus {
   font-size: 9px;
 }
 
+/* A card's fields share a line while their longest words fit side by side, in equal shares except where a field's
+   longest word needs more, and a field that does not fit goes to the next line, as with a larger minimum font size in
+   the browser. A wide field takes a line of its own. */
 .explorer-list dl {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin: 14px 0 0;
+}
+
+.explorer-list dl > div {
+  flex: 1 1 0;
 }
 
 .explorer-list dt {
@@ -1769,7 +1776,7 @@ h1[tabindex='-1']:focus {
 }
 
 .explorer-list dl .wide {
-  grid-column: 1 / -1;
+  flex-basis: 100%;
 }
 
 /* Paths, and a field as wide as its card, such as a reason, break anywhere a word does not fit. */
