@@ -5,6 +5,7 @@ import type { BootstrapDto, CheckDto, ToolCandidate } from '../api.js';
 import { LastDataNote } from './LastDataNote.js';
 import type { WorkspaceSection } from './Navigation.js';
 import { useDialogFocus } from './useDialogFocus.js';
+import { useStillOpen } from './useStillOpen.js';
 
 const sections: Array<{
   id: WorkspaceSection;
@@ -147,8 +148,10 @@ export function WorkspaceExplorerDialog({
   const [recordError, setRecordError] = useState<string | null>(null);
   const [recordNotice, setRecordNotice] = useState<string | null>(null);
   useDialogFocus(open, onClose, dialog, closeButton);
+  const stillOpen = useStillOpen(open, true);
 
-  // A message about the last change stays with the opening that made it.
+  // A message about the last change stays with the opening that made it. A change answered after the explorer closed
+  // shows its message in the next opening, which has not seen it.
   useEffect(() => {
     if (open) return;
     setRemoving(null);
@@ -200,6 +203,7 @@ export function WorkspaceExplorerDialog({
     done: string,
     action: () => Promise<string | null | void>,
   ) => {
+    const shown = stillOpen();
     setBusy(id);
     setRecordError(null);
     setRecordNotice(null);
@@ -207,10 +211,12 @@ export function WorkspaceExplorerDialog({
       const more = await action();
       setRemoving(null);
       setRecordNotice(more ? `${done} ${more}` : done);
-      panel.current?.focus();
+      // Focus moves only in the opening whose button left; a later opening keeps it where the operator put it.
+      if (shown()) panel.current?.focus();
     } catch (caught) {
       setRecordError(caught instanceof Error ? caught.message : 'The record could not change.');
     } finally {
+      // Every action waits while one runs, so this one's end frees them whichever opening shows.
       setBusy(null);
     }
   };

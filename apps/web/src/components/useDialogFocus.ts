@@ -9,11 +9,26 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+/** Says whether a dialog is open; a focus move the page makes on its own leaves focus in it. */
+export function dialogOpen(): boolean {
+  return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+}
+
 /**
  * Moves focus to what the page shows now, when the element that held it has left with its record: the selected review,
- * the inbox where a phone shows it instead, or the empty page.
+ * the inbox where a phone shows it instead, or the empty page. A dialog that is open keeps focus, and so does a control
+ * outside the review that the operator went to meanwhile, such as the search.
  */
 export function focusCurrentView(): void {
+  if (dialogOpen()) return;
+  const focused = document.activeElement;
+  if (
+    focused &&
+    focused !== document.body &&
+    !focused.closest('#review-detail, .review-row[aria-pressed="true"]')
+  ) {
+    return;
+  }
   ['#review-detail', '#inbox-title', '.empty-workspace h1']
     .map((selector) => document.querySelector<HTMLElement>(selector))
     .find((element) => element && element.offsetParent !== null)

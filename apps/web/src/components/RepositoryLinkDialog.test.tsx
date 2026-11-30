@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,6 +72,7 @@ describe('repository link dialog', () => {
     render(
       <RepositoryLinkDialog
         open
+        workItemId="item"
         workItemTitle="Verify the reported change"
         repositories={repositories}
         onClose={() => undefined}
@@ -94,5 +95,92 @@ describe('repository link dialog', () => {
     await user.click(submit);
     expect(onLink).toHaveBeenCalledOnce();
     expect(onLink).toHaveBeenCalledWith('repo-b');
+  });
+
+  it('leaves the dialog opened again as it is when an earlier link lands', async () => {
+    const user = userEvent.setup();
+    const links: Array<() => void> = [];
+    const onLink = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          links.push(resolve);
+        }),
+    );
+    const onClose = vi.fn();
+    const props = {
+      workItemId: 'item',
+      workItemTitle: 'Verify the reported change',
+      repositories,
+      onClose,
+      onLink,
+    };
+    const { rerender } = render(<RepositoryLinkDialog open {...props} />);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repository' }), 'repo-b');
+    await user.click(screen.getByRole('button', { name: 'Link current snapshot' }));
+
+    // The link is slow; the operator closes the dialog, opens it again and links another repository.
+    rerender(<RepositoryLinkDialog open={false} {...props} />);
+    rerender(<RepositoryLinkDialog open {...props} />);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repository' }), 'repo-a');
+    await user.click(screen.getByRole('button', { name: 'Link current snapshot' }));
+
+    await act(async () => links[0]?.());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Linking snapshot…' }).disabled,
+    ).toBe(true);
+
+    await act(async () => links[1]?.());
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('shows a late refusal when it opens again for the same work item, and not for another one', async () => {
+    const user = userEvent.setup();
+    const refusals: Array<(error: Error) => void> = [];
+    const onLink = vi.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          refusals.push(reject);
+        }),
+    );
+    const props = { workItemTitle: 'Verify', repositories, onClose: () => undefined, onLink };
+    const { rerender } = render(<RepositoryLinkDialog open workItemId="item" {...props} />);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repository' }), 'repo-b');
+    await user.click(screen.getByRole('button', { name: 'Link current snapshot' }));
+    rerender(<RepositoryLinkDialog open={false} workItemId="item" {...props} />);
+    rerender(<RepositoryLinkDialog open workItemId="item" {...props} />);
+    await act(async () => refusals[0]?.(new Error('The repository changed after it was chosen.')));
+    expect(screen.getByText('The repository changed after it was chosen.')).toBeTruthy();
+
+    // The same refusal reaches a dialog opened since for another work item, which it does not concern.
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repository' }), 'repo-b');
+    await user.click(screen.getByRole('button', { name: 'Link current snapshot' }));
+    rerender(<RepositoryLinkDialog open={false} workItemId="item" {...props} />);
+    rerender(<RepositoryLinkDialog open workItemId="other" {...props} />);
+    await act(async () => refusals[1]?.(new Error('The repository changed after it was chosen.')));
+    expect(screen.queryByText('The repository changed after it was chosen.')).toBeNull();
+  });
+
+  it('drops a refusal kept for the next opening when another work item is selected first', async () => {
+    const user = userEvent.setup();
+    const refusals: Array<(error: Error) => void> = [];
+    const onLink = vi.fn(
+      () =>
+        new Promise<void>((_, reject) => {
+          refusals.push(reject);
+        }),
+    );
+    const props = { workItemTitle: 'Verify', repositories, onClose: () => undefined, onLink };
+    const { rerender } = render(<RepositoryLinkDialog open workItemId="item" {...props} />);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Repository' }), 'repo-b');
+    await user.click(screen.getByRole('button', { name: 'Link current snapshot' }));
+
+    // The refusal arrives while the dialog is closed and still names the same work item; then another is selected.
+    rerender(<RepositoryLinkDialog open={false} workItemId="item" {...props} />);
+    await act(async () => refusals[0]?.(new Error('The repository changed after it was chosen.')));
+    rerender(<RepositoryLinkDialog open={false} workItemId="other" {...props} />);
+    rerender(<RepositoryLinkDialog open workItemId="other" {...props} />);
+
+    expect(screen.queryByText('The repository changed after it was chosen.')).toBeNull();
   });
 });

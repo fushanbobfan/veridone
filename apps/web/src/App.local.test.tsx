@@ -2,9 +2,10 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MotionGlobalConfig } from 'motion/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BootstrapDto, ReadinessDto, VerdictDto } from './api.js';
+import type { BootstrapDto, CheckDto, ReadinessDto, VerdictDto } from './api.js';
 
 // App.tsx decides when it loads whether the page has a service, and under test it has none. This file loads it in
 // development mode, where the page asks its service for the workspace and refreshes it every 15 seconds, and answers
@@ -37,6 +38,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const fingerprint = 'f'.repeat(64);
@@ -57,8 +59,56 @@ const readiness: ReadinessDto = {
   checks: [],
 };
 
-/** One work item, ready for a decision, on a repository that does not change. */
-function workspace(verdicts: VerdictDto[]): BootstrapDto {
+const items = {
+  'work-c': { title: 'Revision item C', claimHash },
+  'work-d': { title: 'Revision item D', claimHash: '4'.repeat(64) },
+};
+type ItemId = keyof typeof items;
+
+const unitTests: CheckDto = {
+  id: 'check-unit',
+  repositoryId: 'repository-c',
+  label: 'Unit tests',
+  kind: 'test',
+  executable: 'node',
+  args: ['--test'],
+  versionArgs: ['--version'],
+  scopePaths: [],
+  cwdRelative: '.',
+  timeoutMs: 120_000,
+  maxOutputBytes: 1_000_000,
+  resolvedExecutable: null,
+  executableSha256: null,
+  definitionHash: 'b'.repeat(64),
+  approvedAt: recordedAt,
+  setupArgs: [],
+  setupTimeoutMs: 600_000,
+  retiredAt: null,
+  retiredReason: null,
+};
+
+/** Work items ready for a decision on a repository that does not change; a removed one leaves the inbox. */
+function workspace(
+  verdicts: VerdictDto[],
+  ids: ItemId[],
+  removed: Set<string>,
+  checks: CheckDto[] = [],
+): BootstrapDto {
+  const workItems = ids.map((id) => ({
+    id,
+    repositoryId: 'repository-c',
+    sourceType: 'receipt',
+    sourceRef: `receipt:${id}`,
+    title: items[id].title,
+    claim: `${items[id].title} is complete.`,
+    sourceLabel: 'Codex run',
+    updatedAt: recordedAt,
+    snapshotFingerprint: fingerprint,
+    humanVerdict: verdicts.filter((verdict) => verdict.workItemId === id).at(-1)?.decision ?? null,
+    claimHash: items[id].claimHash,
+    removedAt: removed.has(id) ? recordedAt : null,
+    removedReason: removed.has(id) ? 'Added by mistake.' : null,
+  }));
   return {
     mode: 'local',
     csrfToken: 'token',
@@ -93,36 +143,32 @@ function workspace(verdicts: VerdictDto[]): BootstrapDto {
       },
     ],
     receipts: [],
-    workItems: [
-      {
-        id: 'work-c',
-        repositoryId: 'repository-c',
-        sourceType: 'receipt',
-        sourceRef: 'receipt:revision-c',
-        title: 'Revision item C',
-        claim: 'Revision item C is complete.',
-        sourceLabel: 'Codex run',
-        updatedAt: recordedAt,
-        snapshotFingerprint: fingerprint,
-        humanVerdict: verdicts.at(-1)?.decision ?? null,
-        claimHash,
-        removedAt: null,
-        removedReason: null,
-      },
-    ],
-    removed: { roots: [], repositories: [], workItems: [] },
+    workItems: workItems.filter((item) => !removed.has(item.id)),
+    removed: {
+      roots: [],
+      repositories: [],
+      workItems: workItems.filter((item) => removed.has(item.id)),
+    },
     contracts: [],
-    checks: [],
+    checks,
     evidence: [],
     verdicts,
     signingKey: { keyId: 'e'.repeat(64) },
-    readiness: { 'work-c': readiness },
+    readiness: Object.fromEntries(
+      ids.filter((id) => !removed.has(id)).map((id) => [id, readiness]),
+    ),
   };
 }
 
 /** Answers the page's requests as its service would, and holds an answer back when a test asks. */
-function fakeService() {
+function fakeService(
+  ids: ItemId[] = ['work-c'],
+  checks: CheckDto[] = [],
+  { failFirstBootstrap = false } = {},
+) {
   let verdicts: VerdictDto[] = [];
+  let bootstrapAnswers = 0;
+  const removed = new Set<string>();
   const held = new Map<'bootstrap' | 'verdict', { arrived: () => void; answer: Promise<void> }>();
 
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -151,18 +197,19 @@ function fakeService() {
     }
   };
 
-  const record = (decision: VerdictDto['decision'], note: string): VerdictDto => {
+  const record = (workItemId: ItemId, decision: VerdictDto['decision'], note: string) => {
+    const chain = verdicts.filter((verdict) => verdict.workItemId === workItemId);
     const verdict: VerdictDto = {
       id: `verdict-${verdicts.length + 1}`,
-      workItemId: 'work-c',
+      workItemId,
       decision,
       note,
       decidedAt: recordedAt,
       snapshotFingerprint: fingerprint,
       overrideReason: null,
-      sequence: verdicts.length + 1,
-      previousVerdictId: verdicts.at(-1)?.id ?? null,
-      claimHash,
+      sequence: chain.length + 1,
+      previousVerdictId: chain.at(-1)?.id ?? null,
+      claimHash: items[workItemId].claimHash,
     };
     verdicts = [...verdicts, verdict];
     return verdict;
@@ -170,15 +217,24 @@ function fakeService() {
 
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/v1/bootstrap') {
+      bootstrapAnswers += 1;
+      // What Vite's proxy answers for a service that has not started yet.
+      if (failFirstBootstrap && bootstrapAnswers === 1) return new Response('', { status: 502 });
       await waitIfHeld('bootstrap');
-      return json(workspace(verdicts));
+      return json(workspace(verdicts, ids, removed, checks));
     }
-    if (url === '/api/v1/work-items/work-c/verdicts' && init?.method === 'POST') {
+    const action = /^\/api\/v1\/work-items\/(work-[cd])\/(remove|verdicts)$/u.exec(url);
+    const workItemId = action?.[1] as ItemId | undefined;
+    if (workItemId && ids.includes(workItemId) && init?.method === 'POST') {
+      if (action?.[2] === 'remove') {
+        removed.add(workItemId);
+        return json({ workItem: { id: workItemId } });
+      }
       const { decision, note } = JSON.parse(String(init.body)) as Pick<
         VerdictDto,
         'decision' | 'note'
       >;
-      const verdict = record(decision, note);
+      const verdict = record(workItemId, decision, note);
       await waitIfHeld('verdict');
       return json({ verdict, readiness }, 201);
     }
@@ -187,9 +243,13 @@ function fakeService() {
 
   return {
     fetch,
+    /** A work item removed from another tab or window. */
+    removeElsewhere: (workItemId: ItemId) => removed.add(workItemId),
+    /** A work item put back from another tab or window. */
+    putBackElsewhere: (workItemId: ItemId) => removed.delete(workItemId),
     /** A verdict recorded from another tab or window. */
     recordElsewhere: (decision: VerdictDto['decision']) =>
-      record(decision, 'Recorded from another window.'),
+      record('work-c', decision, 'Recorded from another window.'),
     /** Holds the next bootstrap request: `request` settles when it arrives, and `answer` lets it return. */
     holdNextBootstrap: () => hold('bootstrap'),
     /** Records the next verdict, then holds the answer to it in the same way. */
@@ -270,5 +330,363 @@ describe('a verdict dialog on a page with its service', () => {
       (within(dialog).getByRole('button', { name: 'Record acceptance' }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+});
+
+/** Lets the steps an answer sets off run, among them any that would close a dialog. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+/**
+ * Selects D once the closed dialog has handed focus back, and waits until D's review has replaced C's and taken
+ * focus, as it does 240 ms after a selection.
+ */
+async function goToItemD(user: ReturnType<typeof userEvent.setup>) {
+  await settle();
+  await user.click(screen.getByRole('button', { name: /Revision item D/u }));
+  await screen.findByRole('heading', { name: 'Revision item D' });
+  // A focus change is no change to the page, which is what these waits watch, so this one waits out the timer.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  expect(document.activeElement?.id).toBe('review-detail');
+}
+
+describe('a dialog closed before its answer lands', () => {
+  // A review leaves through an exit animation before the next one enters; these tests switch reviews with animations
+  // skipped, as main.tsx does on a device set to reduce motion.
+  beforeEach(() => {
+    MotionGlobalConfig.skipAnimations = true;
+    // jsdom lays nothing out; here the review counts as on screen, as it is on a desktop or a phone showing it.
+    Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
+      configurable: true,
+      value: () => true,
+    });
+  });
+  afterEach(() => {
+    MotionGlobalConfig.skipAnimations = false;
+    Reflect.deleteProperty(HTMLElement.prototype, 'checkVisibility');
+  });
+
+  it('leaves a verdict dialog for another work item as it is, with what was typed in it', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Accept work' }));
+    const first = screen.getByRole('dialog', { name: 'Accept this work' });
+    await user.type(within(first).getByLabelText('Decision note'), 'Reviewed the change.');
+    // The verdict on C is recorded and the refresh after it is slow, so the reviewer closes the dialog and goes on to D.
+    const reload = service.holdNextBootstrap();
+    await user.click(within(first).getByRole('button', { name: 'Record acceptance' }));
+    await act(() => reload.request);
+    await user.click(within(first).getByRole('button', { name: 'Cancel' }));
+    await goToItemD(user);
+    await user.click(screen.getByRole('button', { name: 'Request changes' }));
+    const second = screen.getByRole('dialog', { name: 'Request changes' });
+    await user.type(within(second).getByLabelText('Decision note'), 'Cover the empty case.');
+
+    await act(async () => reload.answer());
+    const rowC = screen.getByRole('button', { name: /Revision item C/u });
+    expect(await within(rowC).findByText('Decided')).toBeTruthy();
+    await settle();
+
+    const open = screen.getByRole('dialog', { name: 'Request changes' });
+    expect(within(open).getByLabelText<HTMLTextAreaElement>('Decision note').value).toBe(
+      'Cover the empty case.',
+    );
+    expect(within(open).queryByText(/after this dialog opened/u)).toBeNull();
+    expect(
+      within(open).getByRole<HTMLButtonElement>('button', { name: 'Record request' }).disabled,
+    ).toBe(false);
+  });
+
+  it('leaves a removal dialog for another work item as it is when the first removal lands', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Remove work item' }));
+    const first = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(first).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(first).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(first).getByRole('button', { name: 'Keep it' }));
+    await goToItemD(user);
+    await user.click(screen.getByRole('button', { name: 'Remove work item' }));
+    const second = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(second).getByLabelText('Why it is removed'), 'A duplicate.');
+
+    await act(async () => reload.answer());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+    await settle();
+
+    const open = screen.getByRole('dialog', { name: 'Remove this work item' });
+    expect(within(open).getByText('Revision item D')).toBeTruthy();
+    expect(within(open).getByLabelText<HTMLTextAreaElement>('Why it is removed').value).toBe(
+      'A duplicate.',
+    );
+    expect(
+      within(open).getByRole<HTMLButtonElement>('button', { name: 'Remove work item' }).disabled,
+    ).toBe(false);
+  });
+
+  it('says so in a removal dialog opened again for a work item the first removal took', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Remove work item' }));
+    const first = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(first).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(first).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(first).getByRole('button', { name: 'Keep it' }));
+    await settle();
+    await user.click(screen.getByRole('button', { name: 'Remove work item' }));
+    const second = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(second).getByLabelText('Why it is removed'), 'A duplicate.');
+
+    await act(async () => reload.answer());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+    await settle();
+
+    const open = screen.getByRole('dialog', { name: 'Remove this work item' });
+    expect(within(open).getByText(/removed after this dialog opened/u)).toBeTruthy();
+    expect(
+      within(open).getByRole<HTMLButtonElement>('button', { name: 'Remove work item' }).disabled,
+    ).toBe(true);
+  });
+  it('keeps focus in a dialog opened right after a work item is selected', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('button', { name: 'Accept work' });
+
+    // The review takes focus 240 ms after a selection. That move is held here and runs once the reviewer has opened a
+    // dialog and typed, so a slow run cannot let it land before the dialog opens.
+    const held: Array<() => void> = [];
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((
+      callback: TimerHandler,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay === 240 && typeof callback === 'function') {
+        held.push(callback as () => void);
+        return 0;
+      }
+      return realSetTimeout(callback, delay, ...rest);
+    }) as typeof window.setTimeout);
+    await user.click(screen.getByRole('button', { name: /Revision item D/u }));
+    await screen.findByRole('heading', { name: 'Revision item D' });
+    await user.click(screen.getByRole('button', { name: 'Request changes' }));
+    const dialog = screen.getByRole('dialog', { name: 'Request changes' });
+    const note = within(dialog).getByLabelText<HTMLTextAreaElement>('Decision note');
+    await user.type(note, 'Cover the empty case.');
+    expect(held.length).toBeGreaterThan(0);
+    act(() => held.splice(0).forEach((run) => run()));
+
+    expect(note.value).toBe('Cover the empty case.');
+    expect(document.activeElement).toBe(note);
+  });
+  it('keeps a replacement form and its text when the last work item leaves meanwhile', async () => {
+    const service = fakeService(['work-c'], [unitTests]);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /Manage checks/u }));
+    await user.click(screen.getByRole('button', { name: 'Replace Unit tests' }));
+    const form = screen.getByRole('dialog', { name: 'Replace Unit tests' });
+    await user.type(within(form).getByLabelText('Why it changes'), 'It needs a setup step.');
+
+    // Another window removes the only work item, and the page's next refresh shows the empty workspace.
+    service.removeElsewhere('work-c');
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(await screen.findByRole('heading', { name: 'Nothing to review' })).toBeTruthy();
+
+    const open = screen.getByRole('dialog', { name: 'Replace Unit tests' });
+    expect(within(open).getByLabelText<HTMLTextAreaElement>('Why it changes').value).toBe(
+      'It needs a setup step.',
+    );
+  });
+
+  it('keeps the view on another work item when a removal lands after its dialog closed', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Remove work item' }));
+    const removal = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(removal).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(removal).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(removal).getByRole('button', { name: 'Keep it' }));
+    await goToItemD(user);
+    // A phone shows one pane at a time; selecting D showed its review.
+    const shell = container.querySelector('.app-shell');
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+
+    await act(async () => reload.answer());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+    expect(document.activeElement?.id).toBe('review-detail');
+  });
+
+  it('closes a new check form whose work item leaves, so it does not open again by itself', async () => {
+    const service = fakeService(['work-c']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: 'Approve a check' }));
+    expect(screen.getByRole('dialog', { name: /check/iu })).toBeTruthy();
+
+    // Another window removes the only work item, then puts it back.
+    service.removeElsewhere('work-c');
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(await screen.findByRole('heading', { name: 'Nothing to review' })).toBeTruthy();
+    service.putBackElsewhere('work-c');
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(await screen.findByRole('heading', { name: 'Revision item C' })).toBeTruthy();
+    await settle();
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('moves the view on when the operator stayed on the work item a late removal took', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    // On a phone the operator opens C's review from the inbox.
+    await user.click(await screen.findByRole('button', { name: /Revision item C/u }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await user.click(screen.getByRole('button', { name: 'Remove work item' }));
+    const removal = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(removal).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(removal).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(removal).getByRole('button', { name: 'Keep it' }));
+    // Closing the dialog hands focus back to the review's Remove button, where the operator stays.
+    await settle();
+    const shell = container.querySelector('.app-shell');
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+
+    await act(async () => reload.answer());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+
+    // As when the dialog is still open: a phone shows the inbox, where the next item waits.
+    expect(shell?.classList.contains('mobile-inbox')).toBe(true);
+  });
+
+  it('moves the view on when the 15-second refresh takes the review the operator stayed on', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /Revision item C/u }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await user.click(screen.getByRole('button', { name: 'Remove work item' }));
+    const removal = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(removal).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(removal).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(removal).getByRole('button', { name: 'Keep it' }));
+    await settle();
+    const shell = container.querySelector('.app-shell');
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+
+    // The page's own refresh arrives before the removal's, with the removal in it.
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+    expect(shell?.classList.contains('mobile-inbox')).toBe(true);
+    await act(async () => reload.answer());
+    await settle();
+    expect(shell?.classList.contains('mobile-inbox')).toBe(true);
+  });
+
+  it('keeps the view when the operator went to the search before the removal landed', async () => {
+    const service = fakeService(['work-c', 'work-d']);
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    await user.click(await screen.findByRole('button', { name: /Revision item C/u }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await user.click(screen.getByRole('button', { name: 'Remove work item' }));
+    const removal = screen.getByRole('dialog', { name: 'Remove this work item' });
+    await user.type(within(removal).getByLabelText('Why it is removed'), 'Added by mistake.');
+    const reload = service.holdNextBootstrap();
+    await user.click(within(removal).getByRole('button', { name: 'Remove work item' }));
+    await act(() => reload.request);
+    await user.click(within(removal).getByRole('button', { name: 'Keep it' }));
+    await settle();
+    const search = screen.getByRole('searchbox', { name: 'Search reviews' });
+    await user.type(search, 'Revision');
+    const shell = container.querySelector('.app-shell');
+
+    await act(async () => reload.answer());
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Revision item C/u })).toBeNull(),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('leaves the view alone when live data replaces the demo shown before the service answered', async () => {
+    const service = fakeService(['work-c'], [], { failFirstBootstrap: true });
+    vi.stubGlobal('fetch', service.fetch);
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    // The first request gets no answer, so the page shows the labeled demo, and the operator opens one of its reviews.
+    await user.click(
+      await screen.findByRole('button', { name: /Harden workspace export bundles/u }),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    const shell = container.querySelector('.app-shell');
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
+
+    // The service answers at the next refresh; the demo review is no work item that left.
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(await screen.findByRole('heading', { name: 'Revision item C' })).toBeTruthy();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+
+    expect(shell?.classList.contains('mobile-detail')).toBe(true);
   });
 });
