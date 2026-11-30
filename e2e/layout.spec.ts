@@ -332,6 +332,8 @@ async function openWorkspace(page: Page, width: number, height: number, body = w
   // The review takes focus 240 ms after it opens, and on a phone Chromium and WebKit scroll the page with it, so a press
   // before then can land where a button was.
   await expect(page.locator('#review-detail')).toBeFocused();
+  // Text is measured in the page's own fonts.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 /** What runs past the review's column, which ends where the review's padding begins, or past the window for the bar. */
@@ -563,7 +565,8 @@ function measureExplorer() {
 
   // A card's note sits beside its name when both fit whole on the line and under it when they do not; a criterion's tag
   // sits beside it unless the criterion's longest word and the tag do not fit side by side. The sizes come from copies
-  // of the two parts laid out on their own.
+  // of the two parts laid out on their own, with the browser's own line breaking, so a rule that lets a word break
+  // anywhere does not shrink the size it is checked against.
   const misplaced: string[] = [];
   const natural = (node: Element, width: 'max-content' | 'min-content') => {
     const copy = node.cloneNode(true) as HTMLElement;
@@ -573,6 +576,8 @@ function measureExplorer() {
       width,
       maxWidth: 'none',
       flex: 'none',
+      overflowWrap: 'normal',
+      wordBreak: 'normal',
     });
     node.parentElement?.append(copy);
     const size = copy.getBoundingClientRect().width;
