@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import type {
   ApprovedRootDto,
@@ -30,6 +30,20 @@ const onePaneUpTo = 1001;
 
 // A title with no break opportunity, longer than any pane is wide.
 const secondTitle = 'SecondWorkItem'.repeat(15).slice(0, 200);
+
+// Values a person, an agent or a folder name supplies, some with no break opportunity and as long as the service takes
+// them, others one word.
+const unbroken = (seed: string, length: number) =>
+  seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
+const oneWord = 'repository_name_part_rep';
+const longRootLabel = unbroken('ProjectsFolder', 120);
+const longRepositoryName = unbroken('RepositoryFolder', 120);
+const longBranch = unbroken('FeatureBranch', 120);
+const longCheckLabel = unbroken('UnitTestsOfTheServer', 200);
+const oneWordSource = unbroken('agent_name_part_', 56);
+const removedTitle = unbroken('RemovedWorkItemTitle', 300);
+const secondRepositoryIssue = `VeriDone cannot read the repository ${longRepositoryName}. ${unbroken('GitCouldNotStart', 120)} Until it can, you can still reject its work items, request changes, or accept with an override reason.`;
+const removedAt = '2026-11-02T00:00:00.000Z';
 
 const repository = (id: string, branch: string, statusEntries: string[]): RepositoryDto => ({
   id,
@@ -165,16 +179,22 @@ const workspace: BootstrapDto = {
   sourceIssues: [],
   roots: [projectsRoot],
   repositories: [
-    repository('first-repository', 'feature/a-branch-name-long-enough-to-be-cut-short', [
-      ' M apps/server/src/packet.ts',
-      ' M apps/server/src/workspace.ts',
-    ]),
-    repository('second-repository', 'main', []),
+    {
+      ...repository('first-repository', 'feature/a-branch-name-long-enough-to-be-cut-short', [
+        ' M apps/server/src/packet.ts',
+        ' M apps/server/src/workspace.ts',
+      ]),
+      name: oneWord,
+    },
+    { ...repository('second-repository', longBranch, []), name: longRepositoryName },
   ],
   receipts: [],
   workItems: [
-    workItem('first', 'First work item', 'first-repository'),
-    workItem('second', secondTitle, 'second-repository'),
+    { ...workItem('first', 'First work item', 'first-repository'), sourceLabel: oneWordSource },
+    {
+      ...workItem('second', secondTitle, 'second-repository'),
+      sourceLabel: unbroken('AgentNameWithoutSpaces', 120),
+    },
   ],
   removed: { roots: [], repositories: [], workItems: [] },
   contracts: [
@@ -193,7 +213,7 @@ const workspace: BootstrapDto = {
     check('unit', 'first-repository', 'Unit tests of the server, every one of them', 'test'),
     check('secrets', 'first-repository', 'Secret scan', 'security'),
     check('types', 'first-repository', 'Type check', 'static-analysis'),
-    check('second-unit', 'second-repository', 'Unit tests', 'test'),
+    check('second-unit', 'second-repository', longCheckLabel, 'test'),
   ],
   evidence: [evidence('unit-run', 'unit', 'failed'), evidence('secrets-run', 'secrets', 'passed')],
   verdicts: [acceptedVerdict],
@@ -213,6 +233,7 @@ const workspace: BootstrapDto = {
     }),
     second: readiness({
       ready: true,
+      repositoryIssue: secondRepositoryIssue,
       checkCount: 1,
       passingCount: 1,
       checks: [{ checkId: 'second-unit', state: 'passed', evidenceId: null }],
@@ -224,13 +245,6 @@ const workspace: BootstrapDto = {
 // check's label, a contract restored from a backup, a work item's title, and the reasons for removals and retirements.
 // Some below have no break opportunity and are as long as the service takes them; others are one word, narrower than a
 // card's first line but wider than a name's share of it beside a long note.
-const unbroken = (seed: string, length: number) =>
-  seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
-const oneWord = 'repository_name_part_rep';
-const longRootLabel = unbroken('ProjectsFolder', 120);
-const longRepositoryName = unbroken('RepositoryFolder', 120);
-const removedTitle = unbroken('RemovedWorkItemTitle', 300);
-const removedAt = '2026-11-02T00:00:00.000Z';
 
 const explorerWorkspace: BootstrapDto = {
   ...workspace,
@@ -250,7 +264,7 @@ const explorerWorkspace: BootstrapDto = {
       name: oneWord,
     },
     {
-      ...repository('second-repository', unbroken('FeatureBranch', 120), []),
+      ...repository('second-repository', longBranch, []),
       name: longRepositoryName,
     },
   ],
@@ -362,6 +376,34 @@ function measureReview() {
       .map(name)
       .slice(0, 5);
   const inFlow = [...inner.querySelectorAll('*')].filter((node) => !bar.contains(node));
+  // Words cut across two lines although their line has room for them; a line of parts may break after a hyphen, and a
+  // part that does not fit beside the others goes on a line of its own.
+  const cutIn = (lines: string) => {
+    const found = [...document.querySelectorAll(lines)].filter(
+      (line) => line.getBoundingClientRect().width > 0,
+    );
+    if (found.length === 0) return [`no ${lines} on the page`];
+    return found.flatMap((line) => {
+      const style = getComputedStyle(line);
+      const box = line.getBoundingClientRect();
+      if (box.width === 0) return [];
+      const room = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const cut: string[] = [];
+      const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+        for (const match of (text.nodeValue ?? '').matchAll(/[^\s-]+-*/gu)) {
+          const range = document.createRange();
+          range.setStart(text, match.index);
+          range.setEnd(text, match.index + match[0].length);
+          const rects = [...range.getClientRects()].filter((rect) => rect.width > 0.5);
+          const width = rects.reduce((sum, rect) => sum + rect.width, 0);
+          if (new Set(rects.map((rect) => Math.round(rect.top))).size > 1 && width < room - 0.5)
+            cut.push(match[0].slice(0, 24));
+        }
+      }
+      return cut;
+    });
+  };
   return {
     paneSideways: pane.scrollWidth - pane.clientWidth,
     pageSideways: scroller.scrollWidth - scroller.clientWidth,
@@ -370,6 +412,7 @@ function measureReview() {
     shellSideways: shell.scrollWidth - shell.clientWidth,
     pastColumn: past(inFlow, edge),
     barPastWindow: past([...bar.querySelectorAll('*')], windowEdge),
+    cutWords: cutIn('.review-detail .detail-kicker').slice(0, 5),
   };
 }
 
@@ -379,6 +422,7 @@ const fits = {
   shellSideways: 0,
   pastColumn: [],
   barPastWindow: [],
+  cutWords: [],
 };
 
 /** What runs past the inbox's column or the window, and how far the inbox or the page scrolls sideways. */
@@ -391,6 +435,42 @@ function measureInbox() {
     panel.getBoundingClientRect().left + panel.clientWidth,
     document.documentElement.clientWidth,
   );
+  // Words cut across two lines although their line has room for them; a line of parts may break after a hyphen, and a
+  // part that does not fit beside the others goes on a line of its own.
+  const cutIn = (line: Element) => {
+    const style = getComputedStyle(line);
+    const box = line.getBoundingClientRect();
+    const room = box.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const cut: string[] = [];
+    const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+      for (const match of (text.nodeValue ?? '').matchAll(/[^\s-]+-*/gu)) {
+        const range = document.createRange();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        const rects = [...range.getClientRects()].filter((rect) => rect.width > 0.5);
+        const width = rects.reduce((sum, rect) => sum + rect.width, 0);
+        if (new Set(rects.map((rect) => Math.round(rect.top))).size > 1 && width < room - 0.5)
+          cut.push(match[0].slice(0, 24));
+      }
+    }
+    return cut;
+  };
+  // Every row shows its repository line and its footer.
+  const rows = [...panel.querySelectorAll('.review-row')].filter(
+    (row) => row.getBoundingClientRect().width > 0,
+  );
+  const lines =
+    rows.length === 0
+      ? ['no inbox row on the page']
+      : rows.flatMap((row, index) =>
+          ['.repo-line', '.row-footer'].flatMap((part) => {
+            const line = row.querySelector(part);
+            return line && line.getBoundingClientRect().width > 0
+              ? cutIn(line)
+              : [`row ${index + 1} has no ${part}`];
+          }),
+        );
   return {
     inboxSideways: panel.scrollWidth - panel.clientWidth,
     pageSideways: scroller.scrollWidth - scroller.clientWidth,
@@ -407,10 +487,130 @@ function measureInbox() {
           `${node.tagName.toLowerCase()}.${String(node.getAttribute('class') ?? '').replace(/ +/gu, '.')}`,
       )
       .slice(0, 5),
+    cutWords: lines.slice(0, 5),
   };
 }
 
-const inboxFits = { inboxSideways: 0, pageSideways: 0, pastColumn: [] };
+const inboxFits = { inboxSideways: 0, pageSideways: 0, pastColumn: [], cutWords: [] };
+
+// Receipt preview rows, a title and a source each. At 360 and 1280 px a preview row is 252 and 484 px wide, 6em of a
+// title 54 px, a source letter about 4.2 px and " · completed" 42 px, so each source lands in one place at each width.
+const receiptRows: [string, string][] = [
+  // Wider than any row: under its title, which fills its line alone.
+  [secondTitle, unbroken('AgentNameWithoutSpaces', 120)],
+  // 449 px: beside a short title at 1280 px, under it at 360 px.
+  ['Fix', unbroken('Agent', 97)],
+  // 444 px: under a title longer than 6em at 1280 px, where beside it would leave the title 28 px.
+  ['Update the test runner', unbroken('Agent', 96)],
+  // 214 px: beside such a title at 1280 px; under it at 360 px, where beside it would leave the title 26 px.
+  ['Add tests for the parser', unbroken('Agent', 41)],
+  // A short source beside a long title, which takes the rest of the row.
+  [
+    'Fix the login redirect when the session expires during checkout, keep the cart and the coupon, and tell the person why',
+    'codex',
+  ],
+];
+
+/**
+ * The receipt preview, row by row. A source stays beside its title when the title keeps 6em there, or its whole width
+ * when shorter, and goes under the title otherwise; the title shows as much of itself as the room left allows, and the
+ * source shows whole, breaking only inside a word wider than the row. Each row's expected place is worked out from how
+ * wide its title and source are on one line, measured on copies that keep the row's fonts and drop its width, flex,
+ * overflow and wrapping rules.
+ */
+function measureReceiptPreview() {
+  const preview = document.querySelector<HTMLElement>('.receipt-preview');
+  if (!preview) return 'no receipt preview on the page';
+  const edge = preview.getBoundingClientRect().right;
+  const natural = (node: Element) => {
+    const copy = document.createElement(node.tagName.toLowerCase());
+    copy.textContent = node.textContent;
+    Object.assign(copy.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      whiteSpace: 'nowrap',
+      width: 'auto',
+      maxWidth: 'none',
+      overflow: 'visible',
+      flex: 'none',
+    });
+    node.parentElement?.append(copy);
+    const width = copy.getBoundingClientRect().width;
+    copy.remove();
+    return width;
+  };
+  const placements: string[] = [];
+  const misplaced: string[] = [];
+  const sourceCutShort: string[] = [];
+  const cutWords: string[] = [];
+  const titlesCut: string[] = [];
+  for (const [index, row] of [...preview.querySelectorAll('li')].entries()) {
+    const name = `row ${index + 1}`;
+    const title = row.querySelector('span');
+    const source = row.querySelector('small');
+    if (!title || !source) {
+      misplaced.push(`${name} has no title or no source`);
+      continue;
+    }
+    const width = row.clientWidth;
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+    const titleWidth = natural(title);
+    const sourceWidth = natural(source);
+    const keep = Math.min(6 * parseFloat(getComputedStyle(title).fontSize), titleWidth);
+    const beside = keep + gap + Math.min(sourceWidth, width) <= width + 0.5;
+    const titleBox = title.getBoundingClientRect();
+    const sourceBox = source.getBoundingClientRect();
+    const sameLine = Math.abs(sourceBox.top - titleBox.top) < 1;
+    placements.push(
+      sameLine ? 'beside' : sourceBox.top >= titleBox.bottom - 0.5 ? 'under' : 'overlapping',
+    );
+    if (beside !== sameLine)
+      misplaced.push(`${name}: source ${sameLine ? 'beside' : 'off'} its title`);
+    const room = Math.min(titleWidth, beside ? width - gap - sourceWidth : width);
+    if (titleBox.width < room - 1)
+      misplaced.push(
+        `${name}: title shows ${Math.round(titleBox.width)} of ${Math.round(room)} px`,
+      );
+    if (sourceBox.width < Math.min(sourceWidth, width) - 0.5)
+      misplaced.push(
+        `${name}: source takes ${Math.round(sourceBox.width)} px of ${Math.round(sourceWidth)}`,
+      );
+    if (titleBox.width < titleWidth - 0.5) titlesCut.push(name);
+    // The source's text stays inside the source's box, which a clip in either direction would cut.
+    const whole = document.createRange();
+    whole.selectNodeContents(source);
+    const outside = [...whole.getClientRects()].some(
+      (rect) =>
+        rect.width > 0.5 &&
+        (rect.top < sourceBox.top - 0.5 ||
+          rect.bottom > sourceBox.bottom + 0.5 ||
+          rect.right > sourceBox.right + 0.5),
+    );
+    if (outside || source.scrollWidth - source.clientWidth > 0.5) sourceCutShort.push(name);
+    const texts = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+      for (const match of (text.nodeValue ?? '').matchAll(/[^\s-]+-*/gu)) {
+        const range = document.createRange();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        const rects = [...range.getClientRects()].filter((rect) => rect.width > 0.5);
+        const wordWidth = rects.reduce((sum, rect) => sum + rect.width, 0);
+        if (new Set(rects.map((rect) => Math.round(rect.top))).size > 1 && wordWidth < width - 0.5)
+          cutWords.push(`${name}: ${match[0].slice(0, 24)}`);
+      }
+    }
+  }
+  return {
+    pastPreview: [...preview.querySelectorAll('li *')]
+      .filter((node) => node.getBoundingClientRect().right > edge + 0.5)
+      .map((node) => node.tagName.toLowerCase()),
+    placements,
+    misplaced,
+    sourceCutShort,
+    cutWords,
+    titlesCut,
+  };
+}
 
 /** Records, every frame, how far the pane or the page scrolls sideways and how far the decision bar is off its place. */
 function recordFrames() {
@@ -702,6 +902,155 @@ for (const width of [360, 600, 1280]) {
     await dialog.getByRole('button', { name: `Put back ${removedTitle}` }).click();
     await expect(dialog.getByText(`${removedTitle} is back.`)).toBeVisible();
     expect(await page.evaluate(measureExplorer)).toEqual(explorerFits);
+  });
+}
+
+/** How far a dialog scrolls sideways. */
+const dialogSideways = (dialog: Locator) =>
+  dialog.evaluate((node) => node.scrollWidth - node.clientWidth);
+
+for (const width of [360, 1280]) {
+  test(`the repository and check dialogs fit ${width} px around a long name`, async ({ page }) => {
+    await openWorkspace(page, width, 800);
+    if (width <= onePaneUpTo) await page.getByRole('button', { name: 'Review inbox' }).click();
+    await page.getByRole('button', { name: secondTitle }).click();
+    await expect(page.getByRole('heading', { name: secondTitle })).toBeVisible();
+    await expect(page.locator('#review-detail')).toBeFocused();
+
+    // Its text names the work item, whose title has no break opportunity.
+    await page.getByRole('button', { name: 'Change repository' }).click();
+    const link = page.getByRole('dialog', { name: 'Link to a repository' });
+    await expect(link).toBeVisible();
+    expect(await dialogSideways(link)).toBe(0);
+    await link.getByRole('combobox').selectOption('second-repository');
+    await expect(link.getByLabel('Selected repository snapshot')).toBeVisible();
+    expect(await dialogSideways(link)).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(link).toHaveCount(0);
+
+    // Its title names the check it replaces.
+    await page.getByRole('button', { name: 'View contract' }).click();
+    const explorer = page.getByRole('dialog', { name: 'Inspect local review policy' });
+    await explorer.getByRole('tab', { name: 'Checks', exact: true }).click();
+    await explorer.getByRole('button', { name: `Replace ${longCheckLabel}` }).click();
+    const replace = page.getByRole('dialog', { name: `Replace ${longCheckLabel}` });
+    await expect(replace).toBeVisible();
+    expect(await dialogSideways(replace)).toBe(0);
+
+    // A refusal names the check too.
+    await page.route('**/api/v1/checks/*/replace', (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          error: 'check_changed',
+          message: `The check "${longCheckLabel}" changed after you opened it. Review it and try again.`,
+        },
+      }),
+    );
+    await replace.getByLabel('Why it changes').fill('It needs a setup step.');
+    await replace.getByRole('button', { name: 'Approve and retire the old' }).click();
+    await expect(replace.getByText(/changed after you opened it/u)).toBeVisible();
+    expect(await dialogSideways(replace)).toBe(0);
+  });
+
+  test(`a receipt preview fits ${width} px, each source beside or under its title`, async ({
+    page,
+  }) => {
+    await page.route('**/api/v1/receipts/preview', (route) =>
+      route.fulfill({
+        json: {
+          previews: receiptRows.map(([title, sourceLabel], index) => ({
+            runId: `run-${index}`,
+            taskType: 'task',
+            status: 'completed',
+            startedAt: stamp,
+            completedAt: stamp,
+            stageCount: 1,
+            degraded: false,
+            sourcePath: `D:/runs/run-${index}.json`,
+            sourceType: 'harness',
+            sourceLabel,
+            title,
+            claim: 'The task is complete.',
+            removedAt: null,
+          })),
+        },
+      }),
+    );
+    await openWorkspace(page, width, 800);
+    if (width <= onePaneUpTo) await page.getByRole('button', { name: 'Review inbox' }).click();
+    await page.getByRole('button', { name: 'Add source' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connect evidence' });
+    // The radio sits under its label, so the label takes the click, as in the local flow.
+    await dialog.getByText('Agent receipt', { exact: true }).click();
+    await expect(dialog.getByRole('radio', { name: /Agent receipt/u })).toBeChecked();
+    await dialog.getByLabel('Absolute local path').fill('D:/runs');
+    await dialog.getByRole('button', { name: 'Preview import' }).click();
+    const rows = dialog.getByLabel('Validated receipt preview').getByRole('listitem');
+    await expect(rows).toHaveCount(receiptRows.length);
+    for (const [index, [title, sourceLabel]] of receiptRows.entries()) {
+      await expect(rows.nth(index).locator('span')).toHaveText(title);
+      await expect(rows.nth(index).locator('small')).toHaveText(`${sourceLabel} · completed`);
+    }
+    expect(await dialogSideways(dialog)).toBe(0);
+    expect(await page.evaluate(measureReceiptPreview)).toEqual({
+      pastPreview: [],
+      placements:
+        width > onePaneUpTo
+          ? ['under', 'beside', 'under', 'beside', 'beside']
+          : ['under', 'under', 'under', 'under', 'beside'],
+      misplaced: [],
+      sourceCutShort: [],
+      cutWords: [],
+      titlesCut: ['row 1', 'row 5'],
+    });
+    // A title cut short ends in an ellipsis: its pixels change when the ellipsis gives way to a plain cut.
+    for (const index of [0, 4]) {
+      const title = rows.nth(index).locator('span');
+      const withEllipsis = await title.screenshot({ animations: 'disabled' });
+      await title.evaluate((node: HTMLElement) => {
+        node.style.textOverflow = 'clip';
+      });
+      const plainCut = await title.screenshot({ animations: 'disabled' });
+      await title.evaluate((node: HTMLElement) => {
+        node.style.textOverflow = '';
+      });
+      expect(withEllipsis.equals(plainCut), `row ${index + 1}'s title ends in an ellipsis`).toBe(
+        false,
+      );
+    }
+  });
+}
+
+for (const width of [360, 1280]) {
+  test(`a refused check run fits the review's toast at ${width} px`, async ({ page }) => {
+    await page.route('**/api/v1/checks/*/run', (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          error: 'tool_not_pinned',
+          message: `The check "${longCheckLabel}" cannot run until its tool is pinned again.`,
+        },
+      }),
+    );
+    await openWorkspace(page, width, 800);
+    await page.getByRole('button', { name: 'Run approved checks' }).click();
+    const toast = page
+      .getByRole('alert')
+      .filter({ hasText: 'cannot run until its tool is pinned' });
+    await expect(toast).toBeVisible();
+    expect(
+      await toast.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        return {
+          sideways: node.scrollWidth - node.clientWidth,
+          pastToast: [...node.querySelectorAll('*')]
+            .filter((child) => child.getBoundingClientRect().right > box.right + 0.5)
+            .map((child) => child.tagName.toLowerCase()),
+          pastWindow: box.right > document.documentElement.clientWidth + 0.5,
+        };
+      }),
+    ).toEqual({ sideways: 0, pastToast: [], pastWindow: false });
   });
 }
 
