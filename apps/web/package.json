@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --bypass-lock",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "preview": "vite preview --bypass-lock",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -25,6 +25,6 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
     "jsdom": "31.0.1",
-    "vite": "8.3.8"
+    "vite": "8.4.4"
   }
 }
