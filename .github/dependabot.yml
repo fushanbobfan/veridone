@@ -8,10 +8,15 @@ updates:
     # pnpm installs only versions published at least a day ago (minimumReleaseAge).
     cooldown:
       default-days: 3
+    # Browser acceptance runs on Vite and Playwright, so a release of either that breaks it holds
+    # back its own pull request and the rest of the group can still merge.
     groups:
       npm-minor-and-patch:
         patterns:
           - '*'
+        exclude-patterns:
+          - vite
+          - '@playwright/test'
         update-types:
           - minor
           - patch
