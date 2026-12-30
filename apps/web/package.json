@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",
-    "@fontsource-variable/manrope": "5.3.2",
+    "@fontsource-variable/manrope": "6.0.0",
     "@veridone/core": "workspace:*",
     "lucide-react": "1.94.0",
     "motion": "14.14.0",
